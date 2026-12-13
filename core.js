@@ -185,5 +185,19 @@ function runEngine(b, cfg) {
   return out;
 }
 
-window.CX = { sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL };
+/* Timeframe read: trend, structure, momentum → score -100..100 (closed bars only) */
+function analyze(b, len) {
+  const n = b.length; if (n < 60) return null;
+  const c = b.slice(0, -1), m = c.length, C = cl(c);
+  const e20 = ema(C, 20), e50 = ema(C, 50), e200 = ema(C, Math.min(200, Math.floor(m / 2))), r = rsi(C, 14), at = atr(c, 14), st = supertrend(c, 10, 3).d;
+  const smc = computeSMC(c, m, len || 5, at), i = m - 1, px = C[i];
+  const emaS = (px > e50[i] ? 1 : -1) + (e50[i] > (e200[i] ?? e50[i]) ? 1 : -1) + (e20[i] > e20[i - 3] ? 1 : -1);
+  const bias = smc.bias[i] || 0, sd = st[i], rv = r[i];
+  const mom = rv > 55 ? 1 : rv < 45 ? -1 : 0;
+  const score = Math.round((emaS / 3) * 35 + bias * 30 + sd * 20 + mom * 15);
+  const lastBrk = smc.breaks[smc.breaks.length - 1];
+  return { score, ema: emaS, bias, st: sd, rsi: rv, atr: at[i], atrPct: at[i] / px * 100, atrAvg: sma(at.map(x => x ?? 0), 50)[i], px, smc, lastBrk, e50: e50[i], e200: e200[i] };
+}
+
+window.CX = { sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL, analyze };
 })();

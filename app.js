@@ -27,7 +27,7 @@ const PALETTE = ['#f3ba2f', '#4ea1ff', '#16c784', '#ea3943', '#c77dff', '#ffffff
 const DEF = {
   sym: 'XAU', tf: '15m', ctype: 'candle', side: true, vol: true, magnet: true, keepTool: false, hideDraw: false,
   inds: [{ id: 1, t: 'ema', p: { len: 21 }, c: ['#f3ba2f'], on: true }, { id: 2, t: 'ema', p: { len: 50 }, c: ['#4ea1ff'], on: true }, { id: 3, t: 'ema', p: { len: 200 }, c: ['#c77dff'], on: true }, { id: 4, t: 'rsi', p: { len: 14 }, c: ['#b48cff'], on: true }],
-  smc: { on: true, struct: true, swings: false, ob: true, fvg: true, liq: true, pd: false, len: 5 },
+  smc: { on: true, struct: true, swings: false, ob: true, fvg: true, liq: true, pd: false, sess: true, len: 5 },
   lv: { sr: true, day: true },
   sig: { on: true, sens: 3, rr1: 1.5, rr2: 3, sound: true, notify: false },
   nextId: 10, cleanBackup: null,
@@ -135,6 +135,7 @@ const indThrottle = () => { if (indT) return; indT = setTimeout(() => { indT = 0
 function runAll(notify) {
   eng = CX.runEngine(bars, { ...S.sig, len: S.smc.len });
   levels = S.lv.sr && eng.atr ? CX.srLevels(bars.slice(0, -1), eng.atr) : [];
+  cur = CX.analyze(bars, S.smc.len); if (MTF_TFS.includes(S.tf) && mtfSym === S.sym) mtf[S.tf] = cur;
   setMarkers(); setPriceLines(); renderSide();
   const last = eng.sigs[eng.sigs.length - 1];
   for (const s of eng.sigs) {
@@ -191,6 +192,7 @@ async function load() {
   renderSyms();
   subscribeKline();
   loadDaily();
+  loadMTF();
 }
 function fullRender(resetView) {
   main.setData(mainData()); volS.setData(bars.map(volPt));
@@ -241,6 +243,54 @@ async function fetch24h(key) {
   const u = ex === 'bnf' ? 'https://fapi.binance.com/fapi/v1/ticker/24hr' : 'https://api.binance.com/api/v3/ticker/24hr';
   try { const j = await (await fetch(`${u}?symbol=${sym}`)).json(); const t = tick[key]; if (t.c == null) t.c = +j.lastPrice; t.o = +j.openPrice; t.h = +j.highPrice; t.l = +j.lowPrice; renderSyms(); if (key === S.sym) renderMarket(); } catch (e) { }
 }
+/* ---------- multi-timeframe analysis ---------- */
+const MTF_TFS = ['5m', '15m', '1h', '4h', '1d'], MTF_W = { '5m': .1, '15m': .2, '1h': .25, '4h': .25, '1d': .2 };
+let mtf = {}, mtfSym = null, cur = null;
+async function loadMTF() {
+  if (!src) return; const key = S.sym, my = src.sym, res = {};
+  await Promise.all(MTF_TFS.map(async tf => { try { const d = tf === S.tf ? bars : await fetchK(src.ex, src.sym, tf, 400); res[tf] = CX.analyze(d, S.smc.len); } catch (e) { } }));
+  if (!src || src.sym !== my || S.sym !== key) return;
+  mtf = res; mtfSym = key; renderAnalysis();
+}
+setInterval(loadMTF, 60000);
+const biasTxt = v => v >= 50 ? ['Strong buy', 'up'] : v >= 20 ? ['Buy', 'up'] : v > -20 ? ['Neutral', ''] : v > -50 ? ['Sell', 'dn'] : ['Strong sell', 'dn'];
+function sessionNow() { const h = new Date().getUTCHours() + new Date().getUTCMinutes() / 60; const a = []; if (h < 8) a.push('Asia'); if (h >= 7 && h < 16) a.push('London'); if (h >= 13 && h < 22) a.push('New York'); return a.length ? a.join(' + ') : 'Off-session (low liquidity)'; }
+function renderAnalysis() {
+  const el = $('#ana'); if (!el) return;
+  const rows = MTF_TFS.filter(t => mtf[t] && mtfSym === S.sym);
+  let tot = 0, w = 0; rows.forEach(t => { tot += mtf[t].score * MTF_W[t]; w += MTF_W[t]; });
+  const score = w ? Math.round(tot / w) : (cur ? cur.score : 0), [bt, bc] = biasTxt(score);
+  const bull = rows.filter(t => mtf[t].score >= 20).length, bear = rows.filter(t => mtf[t].score <= -20).length;
+  const arrow = v => v > 0 ? '<span class="up">▲</span>' : v < 0 ? '<span class="dn">▼</span>' : '<span>•</span>';
+  const read = [];
+  if (cur) {
+    const px = cur.px, s = eng.smc || cur.smc;
+    if (rows.length) read.push(bull >= 4 ? `${bull} of ${rows.length} timeframes bullish — strong alignment, buys favoured` : bear >= 4 ? `${bear} of ${rows.length} timeframes bearish — strong alignment, sells favoured` : `Timeframes mixed (${bull} bull · ${bear} bear) — wait for confirmation, reduce size`);
+    if (cur.lastBrk) read.push(`Last ${S.tf} structure: ${cur.lastBrk.type} ${cur.lastBrk.dir > 0 ? 'bullish' : 'bearish'} at ${fmt(cur.lastBrk.price)}`);
+    if (s && s.range) { const p = (px - s.range.lo) / ((s.range.hi - s.range.lo) || 1) * 100; read.push(`Price at ${p.toFixed(0)}% of range → ${p > 55 ? 'premium (better for sells)' : p < 45 ? 'discount (better for buys)' : 'equilibrium'}`); }
+    const R1 = levels.find(l => l.k === 'R1'), S1 = levels.find(l => l.k === 'S1');
+    if (R1) read.push(`Resistance ${fmt(R1.p)} (+${((R1.p / px - 1) * 100).toFixed(2)}%, ${R1.n} touches)`);
+    if (S1) read.push(`Support ${fmt(S1.p)} (${((S1.p / px - 1) * 100).toFixed(2)}%, ${S1.n} touches)`);
+    if (s) {
+      const eqh = s.eqs.filter(e => e.hi && e.swept == null && e.price > px).sort((a, b) => a.price - b.price)[0], eql = s.eqs.filter(e => !e.hi && e.swept == null && e.price < px).sort((a, b) => b.price - a.price)[0];
+      if (eqh) read.push(`Buy-side liquidity (EQH) resting at ${fmt(eqh.price)}`);
+      if (eql) read.push(`Sell-side liquidity (EQL) resting at ${fmt(eql.price)}`);
+      const ob = s.obs.filter(o => o.mit == null && o.dir > 0 && o.top < px).sort((a, b) => b.top - a.top)[0], obs = s.obs.filter(o => o.mit == null && o.dir < 0 && o.bottom > px).sort((a, b) => a.bottom - b.bottom)[0];
+      if (ob) read.push(`Nearest bull OB below: ${fmt(ob.bottom)} – ${fmt(ob.top)}`);
+      if (obs) read.push(`Nearest bear OB above: ${fmt(obs.bottom)} – ${fmt(obs.top)}`);
+    }
+    const vr = cur.atrAvg ? cur.atr / cur.atrAvg : 1;
+    read.push(`ATR ${S.tf}: ${fmt(cur.atr)} (${cur.atrPct.toFixed(2)}%) — ${vr > 1.4 ? 'high volatility, widen stops' : vr < 0.7 ? 'low volatility, breakout may come' : 'normal volatility'}`);
+    read.push(`RSI ${cur.rsi.toFixed(0)} — ${cur.rsi > 70 ? 'overbought' : cur.rsi < 30 ? 'oversold' : cur.rsi > 50 ? 'bullish momentum' : 'bearish momentum'}`);
+    read.push(`Session: ${sessionNow()}`);
+  }
+  el.innerHTML = `<h3><span>Market analysis</span><span>${rows.length ? 'Multi-timeframe' : 'Loading…'}</span></h3>
+  <div style="display:flex;justify-content:space-between;align-items:baseline"><b class="${bc}" style="font-size:20px">${bt}</b><span class="num note">Score ${score > 0 ? '+' : ''}${score}</span></div>
+  <div style="position:relative;height:8px;border-radius:4px;margin:8px 0 12px;background:linear-gradient(90deg,#ea3943,#3a4254 50%,#16c784)"><span style="position:absolute;top:-3px;left:calc(${(score + 100) / 2}% - 7px);width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid #0b0e14"></span></div>
+  <div class="mtf num">${rows.map(t => { const a = mtf[t], [x, c] = biasTxt(a.score); return `<div><b>${t}</b><span class="${c}">${x}</span><span>EMA ${arrow(a.ema)}</span><span>SMC ${arrow(a.bias)}</span><span>ST ${arrow(a.st)}</span><span>RSI ${a.rsi.toFixed(0)}</span></div>`; }).join('')}</div>
+  <ul class="reasons">${read.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+}
+
 /* ---------- websocket feeds ---------- */
 class Feed {
   constructor(key) { this.key = key; this.subs = new Set(); this.ws = null; this.retry = 0; this.wi = 0; this.opened = false; }
@@ -327,6 +377,7 @@ function draw() {
   ctx.font = '600 44px Geist, system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = 'rgba(255,255,255,0.025)';
   ctx.fillText(`${SYMS[S.sym].name}  ${S.tf}`, area.w / 2, area.h / 2);
   ctx.textAlign = 'left';
+  if (S.smc.sess && tfs() <= 3600) drawSessions();
   if (S.lv.sr) drawSR();
   if (S.smc.on && eng.smc) drawSMC();
   if (S.sig.on && eng.active) drawTrade(eng.active);
@@ -346,6 +397,16 @@ function label(txt, x, y, col, bg, align = 'left') {
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 function seg(x1, y1, x2, y2, col, w = 1, dash) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.setLineDash(dash || []); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]); }
 function box(x1, y1, x2, y2, fill, stroke) { const x = Math.min(x1, x2), y = Math.min(y1, y2), w = Math.abs(x2 - x1), h = Math.abs(y2 - y1); ctx.fillStyle = fill; ctx.fillRect(x, y, w, h); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w, h); } }
+const SESS = [{ k: 'Asia', a: 0, b: 8, c: '#4ea1ff' }, { k: 'London', a: 7, b: 16, c: '#f3ba2f' }, { k: 'New York', a: 13, b: 22, c: '#c77dff' }];
+function drawSessions() {
+  const vr = ts.getVisibleLogicalRange(); if (!vr) return;
+  const i0 = Math.max(0, Math.floor(vr.from) - 40), i1 = Math.min(bars.length - 1, Math.ceil(vr.to)), g = new Map();
+  for (let i = i0; i <= i1; i++) {
+    const u = bars[i].time - TZ, h = (((u % 86400) + 86400) % 86400) / 3600, day = Math.floor(u / 86400);
+    for (const s of SESS) if (h >= s.a && h < s.b) { const k = day + s.k; let o = g.get(k); if (!o) g.set(k, o = { s, f: i, l: i, hi: -Infinity, lo: Infinity }); o.l = i; o.hi = Math.max(o.hi, bars[i].high); o.lo = Math.min(o.lo, bars[i].low); }
+  }
+  for (const o of g.values()) { const x1 = XL(o.f - 0.5), x2 = XL(o.l + 0.5), y1 = Y(o.hi), y2 = Y(o.lo); if ([x1, x2, y1, y2].some(v => v == null)) continue; box(x1, y1, x2, y2, rgba(o.s.c, 0.05), rgba(o.s.c, 0.3)); label(o.s.k, x1 + 2, y1 - 8, rgba(o.s.c, 0.9)); }
+}
 function drawSR() {
   const A = eng.atr?.[bars.length - 2] || 0;
   for (const l of levels) {
@@ -804,7 +865,7 @@ function renderSide() {
   if (dayLv && S.lv.day) [['PDH', dayLv.pdh], ['PDL', dayLv.pdl], ['PWH', dayLv.pwh], ['PWL', dayLv.pwl], ['Day open', dayLv.dop]].forEach(([k, p]) => p && lv.push({ k, p, n: '' }));
   const px = bars[bars.length - 1]?.close || 1;
   lv.sort((x, y) => y.p - x.p);
-  $('#side').innerHTML = `<div class="card" id="mk"></div>
+  $('#side').innerHTML = `<div class="card" id="mk"></div><div class="card" id="ana"></div>
   <div class="card"><h3><span>Auto signal · ${S.tf}</span><span class="tg${S.sig.on ? ' on' : ''}" data-s="sig" role="switch" aria-checked="${S.sig.on}" tabindex="0"></span></h3>${sigCard}</div>
   <div class="card"><h3><span>Backtest on loaded chart</span><span>${bars.length} bars</span></h3><div class="stats num">
    <div class="stat"><span>Trades</span><b>${st ? st.n : '—'}</b></div><div class="stat"><span>Win rate</span><b class="${st && st.win >= .5 ? 'up' : ''}">${st && st.n ? (st.win * 100).toFixed(0) + '%' : '—'}</b></div>
@@ -818,7 +879,7 @@ function renderSide() {
   <div class="card"><h3><span>Key levels</span><span class="tg${S.lv.sr ? ' on' : ''}" data-s="sr" role="switch" tabindex="0"></span></h3>${lv.length ? lv.map(l => `<div class="lvl num"><span><b style="color:${l.k[0] === 'R' ? 'var(--bear)' : l.k[0] === 'S' ? 'var(--bull)' : 'var(--blue)'}">${l.k}</b> <em>${l.n}</em></span><span>${fmt(l.p)} <em>${((l.p / px - 1) * 100).toFixed(2)}%</em></span></div>`).join('') : '<div class="empty">Levels off</div>'}</div>
   <div class="card"><h3><span>Recent signals</span></h3><div class="hist num">${eng.sigs.slice(-12).reverse().map(s => `<div><span class="tag ${s.dir > 0 ? 'l' : 's'}">${s.dir > 0 ? 'BUY' : 'SELL'}</span><span>${fmt(s.entry)} <span class="note">${ago(s.idx)}</span></span><b class="${s.R > 0 ? 'up' : s.R < 0 ? 'dn' : ''}">${s.exitIdx == null ? 'Open' : (s.R >= 0 ? '+' : '') + s.R.toFixed(2) + 'R'}</b></div>`).join('') || '<span class="empty">None yet</span>'}</div></div>
   <p class="note">Signals algorithm se bante hain (trend + SMC + momentum). Ye financial advice nahi hai — apna risk khud manage karo.</p>`;
-  renderMarket(); updateLive();
+  renderMarket(); updateLive(); renderAnalysis();
 }
 $('#side').addEventListener('click', e => {
   const t = e.target.closest('[data-s]'), sn = e.target.closest('[data-sens]');
@@ -870,7 +931,7 @@ function openInd() {
   });
 }
 function openSmc() {
-  const rows = [['on', 'Smart Money Concepts', 'Master switch'], ['struct', 'Market structure', 'BOS / CHoCH breaks'], ['swings', 'Swing labels', 'HH · HL · LH · LL'], ['ob', 'Order blocks', 'Active bull / bear OBs'], ['fvg', 'Fair value gaps', 'Unfilled imbalances'], ['liq', 'Liquidity', 'Equal highs / lows and sweeps'], ['pd', 'Premium / discount', 'Zones of the current range']];
+  const rows = [['on', 'Smart Money Concepts', 'Master switch'], ['struct', 'Market structure', 'BOS / CHoCH breaks'], ['swings', 'Swing labels', 'HH · HL · LH · LL'], ['ob', 'Order blocks', 'Active bull / bear OBs'], ['fvg', 'Fair value gaps', 'Unfilled imbalances'], ['liq', 'Liquidity', 'Equal highs / lows and sweeps'], ['pd', 'Premium / discount', 'Zones of the current range'], ['sess', 'Sessions', 'Asia · London · New York high / low (intraday)']];
   const html = rows.map(([k, n, s]) => `<div class="sw-row"><span>${n}<small>${s}</small></span><span class="tg${S.smc[k] ? ' on' : ''}" data-k="${k}" role="switch" tabindex="0"></span></div>`).join('') +
     `<div class="sw-row"><span>Swing length<small>Bade number = bade swings</small></span><input type="number" min="2" max="30" id="slen" value="${S.smc.len}"></div>
     <div class="sub">Auto levels</div>

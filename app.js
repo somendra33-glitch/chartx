@@ -1008,7 +1008,30 @@ const mkAlert = (name, sym, tf, conds) => ({ id: uid(), name, sym, tf, conds: JS
 let alerts = store.get('alerts', null);
 if (!alerts) alerts = PRESETS.slice(0, 3).map(([n, tf, c]) => mkAlert(n, 'both', tf, c));
 let alog = store.get('alog', []);
-const saveAlerts = () => store.set('alerts', alerts);
+const saveAlerts = () => { store.set('alerts', alerts); syncBg(); };
+const MP = NATIVE ? window.Capacitor?.Plugins?.Monitor : null;
+const bgOn = () => !!(MP && S.bg24);
+function syncBg() { if (MP) MP.sync({ enabled: !!S.bg24, cfg: JSON.stringify({ alerts, len: S.smc.len }) }).catch(() => { }); }
+const logKey = l => [l.name, l.sym, l.tf, l.bt].join('|');
+async function pullBg() {
+  if (!MP) return;
+  try {
+    const r = await MP.get(); let ch = false;
+    const keys = new Set(alog.map(logKey));
+    for (const l of JSON.parse(r.log || '[]')) if (!keys.has(logKey(l))) { alog.push(l); keys.add(logKey(l)); ch = true; }
+    if (ch) { alog.sort((a, b) => b.t - a.t); alog = alog.slice(0, 60); store.set('alog', alog); renderAlog(); }
+    const off = new Set((JSON.parse(r.cfg || '{}').alerts || []).filter(a => !a.on).map(a => a.id));
+    let ac = false; for (const a of alerts) if (a.on && !a.every && off.has(a.id)) { a.on = false; ac = true; }
+    if (ac) { store.set('alerts', alerts); syncSubs(); }
+    return r;
+  } catch (e) { }
+}
+async function enableBg(on) {
+  S.bg24 = on; save();
+  if (on && LN) { try { const p = await LN.requestPermissions(); if (p.display === 'granted') { S.sig.notify = true; save(); } } catch (e) { } }
+  syncBg();
+  if (on && MP) { const r = await pullBg(); if (r && !r.battery) MP.battery().catch(() => { }); }
+}
 const mon = {};
 const symList = a => a.sym === 'both' ? ['XAU', 'BTC'] : [a.sym];
 function monKeys() { const k = new Set(); for (const a of alerts) if (a.on) for (const sy of symList(a)) k.add(sy + '|' + a.tf); return k; }
@@ -1048,17 +1071,15 @@ function runAlerts(sym, tf, i) {
   }
   if (ch) { saveAlerts(); syncSubs(); }
 }
-function sendTelegram(text) {
-  const t = S.tg || {}; if (!t.token || !t.chat) return;
-  try { fetch(`https://api.telegram.org/bot${encodeURIComponent(t.token)}/sendMessage`, { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ chat_id: t.chat, text }) }).catch(() => { }); } catch (e) { }
-}
 function fireAlert(a, sym, tf, res, bar) {
   const arrow = res.dir > 0 ? '▲ ' : res.dir < 0 ? '▼ ' : '';
-  const title = `${arrow}${a.name} · ${SYMS[sym].name} ${tf}`, body = `${res.msg} · price ${fmt(bar.close, SYMS[sym].dp)}`;
+  const title = `${arrow}${a.name} · ${SYMS[sym].name} ${tf}`, body = (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, SYMS[sym].dp);
   toast(title, body, res.dir > 0 ? 'long' : res.dir < 0 ? 'short' : '', 9000);
-  beep(res.dir >= 0); navigator.vibrate?.([250, 100, 250, 100, 250]); sysNotify(title, body, true);
-  sendTelegram(`ChartX alert\n${title}\n${body}`);
-  alog.unshift({ t: Date.now(), name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close }); alog = alog.slice(0, 60); store.set('alog', alog);
+  // with 24/7 on, the background service sends the phone notification, so don't send a second one
+  if (!bgOn()) { beep(res.dir >= 0); navigator.vibrate?.([250, 100, 250, 100, 250]); sysNotify(title, body, true); }
+  const l = { t: Date.now(), bt: bar.time - TZ, name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close };
+  if (alog.some(x => logKey(x) === logKey(l))) return;
+  alog.unshift(l); alog = alog.slice(0, 60); store.set('alog', alog);
   if ($('#alog')) renderAlog();
 }
 const OPTS = { dir: [['both', 'Both'], ['up', 'Bullish / up'], ['down', 'Bearish / down']], type: [['any', 'Any'], ['BOS', 'BOS'], ['CHoCH', 'CHoCH']], grade: [['A+', 'A+ only'], ['A', 'A or better'], ['B', 'B or better']], s: [['london_ny', 'London + NY'], ['london', 'London'], ['ny', 'New York'], ['asia', 'Asia']] };
@@ -1073,18 +1094,14 @@ function renderAlog() {
 function openAlerts() {
   const draft = { sym: 'both', tf: '15m', conds: [{ t: 'sweep_choch', p: {} }], every: true, name: '' };
   let qsym = 'both';
-  const html = `<div class="sw-row"><span>Phone notifications<small>Alert aaye to notification + vibration</small></span><span class="tg${S.sig.notify ? ' on' : ''}" data-a="notify" role="switch" tabindex="0"></span></div>
+  const html = `${MP ? `<div class="sw-row" style="background:var(--p2);border:1px solid var(--gold);border-radius:10px;padding:10px 12px"><span><b>24/7 alerts</b><small>App band ho tab bhi notification aayega</small></span><span class="tg${S.bg24 ? ' on' : ''}" data-a="bg" role="switch" tabindex="0"></span></div>` : ''}<div class="sw-row"><span>Phone notifications<small>Alert aaye to notification + vibration</small></span><span class="tg${S.sig.notify ? ' on' : ''}" data-a="notify" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Sound</span><span class="tg${S.sig.sound ? ' on' : ''}" data-a="sound" role="switch" tabindex="0"></span></div>
    <div class="sub">Your alerts</div><div id="alist" style="display:grid;gap:8px"></div>
    <div class="sub">Quick add</div><div class="seg" id="qsym">${[['both', 'Gold + BTC'], ['XAU', 'Gold'], ['BTC', 'BTC']].map(([k, n]) => `<button data-qs="${k}" class="${k === 'both' ? 'on' : ''}">${n}</button>`).join('')}</div>
    <div class="grid-add">${PRESETS.map((p, i) => `<button class="chip${i < 3 ? ' gold' : ''}" data-pre="${i}">${p[0]}<br><span class="note">${p[1]}</span></button>`).join('')}</div>
    <div class="sub">Build custom alert</div><div class="irow" id="builder"></div>
-   <div class="sub">Telegram alerts (optional)</div>
-   <div class="irow"><p class="note" style="margin:0">Telegram pe @BotFather → /newbot se bot banao, token yahan daalo. Phir apne bot ko "hi" bhejo, aur @userinfobot se apna chat id lo. Ye sirf tumhare phone mein save hota hai.</p>
-    <input type="text" id="tgtok" placeholder="Bot token" value="${esc(S.tg?.token || '')}" autocomplete="off"><input type="text" id="tgchat" placeholder="Chat id" value="${esc(S.tg?.chat || '')}" inputmode="numeric" autocomplete="off">
-    <div style="display:flex;gap:8px"><button class="btn ghost" id="tgsave" style="flex:1">Save</button><button class="btn ghost" id="tgtest" style="flex:1">Send test</button></div></div>
    <div class="sub">Alert history</div><div class="hist" id="alog"></div>
-   <p class="note">Alerts candle close pe confirm hote hain. App khula ya background mein chalna chahiye — app band (swipe-kill) karoge to alert nahi aayega. Price level alert ke liye drawing tools ka ghanti wala tool use karo.</p>`;
+   <p class="note">Alerts candle close pe confirm hote hain. ${MP ? '24/7 on rakho to app band hone pe bhi ChartX notification bhejega (upar ek chhoti "24/7 alerts on" notification dikhegi). Phone restart ke baad apne aap shuru ho jaata hai.' : 'Website pe alert tabhi aata hai jab page khula ho — 24/7 ke liye Android app use karo.'} Price level alert ke liye drawing tools ka ghanti wala tool use karo.</p>`;
   openSheet('Alerts', html, el => {
     const list = () => {
       el.querySelector('#alist').innerHTML = alerts.map(a => `<div class="irow" data-id="${a.id}"><div class="t"><span>${esc(a.name)}</span><span style="display:flex;gap:6px;align-items:center"><span class="tg${a.on ? ' on' : ''}" data-x="on" role="switch" tabindex="0"></span><button class="del" data-x="del" aria-label="Delete alert">${IC.trash}</button></span></div>
@@ -1105,6 +1122,7 @@ function openAlerts() {
     el.addEventListener('click', e => {
       const t = e.target.closest('button,[data-a],[data-x],[data-bev]'); if (!t) return;
       if (t.dataset.a === 'notify') { if (!S.sig.notify && LN) LN.requestPermissions().then(p => { S.sig.notify = p.display === 'granted'; save(); t.classList.toggle('on', S.sig.notify); }); else if (!S.sig.notify && 'Notification' in window) Notification.requestPermission().then(p => { S.sig.notify = p === 'granted'; save(); t.classList.toggle('on', S.sig.notify); }); else { S.sig.notify = false; save(); t.classList.remove('on'); } return; }
+      if (t.dataset.a === 'bg') { const on = !S.bg24; t.classList.toggle('on', on); enableBg(on).then(() => toast(on ? '24/7 alerts on' : '24/7 alerts off', on ? 'App band hone pe bhi notification aayega' : 'Ab sirf app khula hone pe alert aayega')); return; }
       if (t.dataset.a === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) beep(true); save(); t.classList.toggle('on', S.sig.sound); return; }
       if (t.dataset.qs) { qsym = t.dataset.qs; el.querySelectorAll('[data-qs]').forEach(x => x.classList.toggle('on', x === t)); return; }
       if (t.dataset.pre) { const [n, tf, c] = PRESETS[+t.dataset.pre]; alerts.push(mkAlert(n, qsym, tf, c)); saveAlerts(); syncSubs(); list(); toast('Alert added', `${n} · ${symTxt(qsym)} ${tf}`); return; }
@@ -1116,8 +1134,6 @@ function openAlerts() {
       if (t.dataset.rc) { draft.conds.splice(+t.dataset.rc, 1); builder(); return; }
       if (t.dataset.bev !== undefined) { draft.every = !draft.every; builder(); return; }
       if (t.dataset.bsave !== undefined) { const nm = el.querySelector('#aname').value.trim() || draft.conds.map(q => CX.COND[q.t].n).join(' + '); const a = mkAlert(nm, draft.sym, draft.tf, draft.conds); a.every = draft.every; alerts.push(a); saveAlerts(); syncSubs(); list(); toast('Alert created', `${nm} · ${symTxt(draft.sym)} ${draft.tf}`); return; }
-      if (t.id === 'tgsave') { S.tg = { token: el.querySelector('#tgtok').value.trim(), chat: el.querySelector('#tgchat').value.trim() }; save(); toast('Telegram saved', S.tg.token && S.tg.chat ? 'Alerts Telegram pe bhi aayenge' : 'Token aur chat id dono chahiye'); return; }
-      if (t.id === 'tgtest') { S.tg = { token: el.querySelector('#tgtok').value.trim(), chat: el.querySelector('#tgchat').value.trim() }; save(); sendTelegram('ChartX test alert ✅ Telegram connected'); toast('Test sent', 'Telegram check karo'); return; }
     });
     el.addEventListener('change', e => {
       const x = e.target;
@@ -1144,6 +1160,10 @@ makeMain();
 feeds.XAU.connect(); feeds.BTC.connect(); fetch24h('XAU'); fetch24h('BTC');
 load();
 syncSubs();
+if (MP) {
+  if (S.bg24 === undefined) enableBg(true); else { syncBg(); pullBg(); }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pullBg(); });
+}
 if ('serviceWorker' in navigator && !NATIVE && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
 window.__cx = { S, get bars() { return bars; }, get eng() { return eng; }, chart, mon, runAlerts, syncSubs, get alerts() { return alerts; }, feeds };
 })();

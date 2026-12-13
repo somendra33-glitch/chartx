@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#0b0e14;--p1:#10141c;--p2:#151a24;--p3:#1c2230;--bd:#1f2633;--ink:#d9dfe8;--mut:#7d8698;--gold:#f3ba2f;--bull:#16c784;--bear:#ea3943;--blue:#4ea1ff;--safe-b:env(safe-area-inset-bottom,0px);--safe-t:env(safe-area-inset-top,0px)}
+:root{--bg:#0b0e14;--p1:#10141c;--p2:#151a24;--p3:#1c2230;--bd:#1f2633;--ink:#d9dfe8;--mut:#7d8698;--gold:#f3ba2f;--bull:#16c784;--bear:#ea3943;--blue:#4ea1ff;--safe-b:max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px));--safe-t:max(env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.4 Geist,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
 button,input,select{font:inherit;color:inherit}

@@ -662,7 +662,11 @@ function beep(up) {
   if (!S.sig.sound || !actx) return;
   try { const t = actx.currentTime; [0, 0.16].forEach((d, i) => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = up ? (i ? 1046 : 784) : (i ? 523 : 784); g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.14); o.connect(g).connect(actx.destination); o.start(t + d); o.stop(t + d + 0.15); }); } catch (e) { }
 }
+const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const LN = NATIVE ? window.Capacitor.Plugins.LocalNotifications : null;
+let nid = 1;
 function sysNotify(title, body) {
+  if (LN) { if (S.sig.notify) LN.schedule({ notifications: [{ id: nid++, title, body, smallIcon: 'ic_stat_chartx', iconColor: '#f3ba2f' }] }).catch(() => { }); return; }
   if (!S.sig.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
   const opt = { body, icon: 'icon.svg', badge: 'icon.svg', tag: 'cx-' + Date.now() };
   if (navigator.serviceWorker?.controller) navigator.serviceWorker.ready.then(r => r.showNotification(title, opt)).catch(() => { });
@@ -890,7 +894,8 @@ $('#side').addEventListener('click', e => {
   if (k === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) beep(true); }
   if (k === 'sr') { S.lv.sr = !S.lv.sr; }
   if (k === 'notify') {
-    if (!S.sig.notify && 'Notification' in window) Notification.requestPermission().then(p => { S.sig.notify = p === 'granted'; if (!S.sig.notify) toast('Notifications blocked', 'Browser settings me allow karo'); save(); renderSide(); });
+    if (!S.sig.notify && LN) LN.requestPermissions().then(p => { S.sig.notify = p.display === 'granted'; if (!S.sig.notify) toast('Notifications blocked', 'Phone settings me ChartX ko allow karo'); save(); renderSide(); });
+    else if (!S.sig.notify && 'Notification' in window) Notification.requestPermission().then(p => { S.sig.notify = p === 'granted'; if (!S.sig.notify) toast('Notifications blocked', 'Browser settings me allow karo'); save(); renderSide(); });
     else S.sig.notify = false;
   }
   save(); runAll(false); renderHbtns(); requestDraw();
@@ -996,6 +1001,6 @@ renderSyms(); renderTfs(); renderDrawbar(); renderHbtns();
 makeMain();
 feeds.XAU.connect(); feeds.BTC.connect(); fetch24h('XAU'); fetch24h('BTC');
 load();
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && !NATIVE && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
 window.__cx = { S, get bars() { return bars; }, get eng() { return eng; }, chart };
 })();

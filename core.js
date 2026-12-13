@@ -60,7 +60,7 @@ function isPL(b, p, L) { const l = b[p].low; for (let k = p - L; k <= p + L; k++
 /* Smart Money Concepts — no lookahead: a pivot is only used once it is confirmed (L bars later) */
 function computeSMC(b, end, L, at) {
   const n = Math.min(end, b.length);
-  const R = { swings: [], breaks: [], obs: [], fvgs: [], eqs: [], bias: new Int8Array(b.length), range: null };
+  const R = { swings: [], sweeps: [], breaks: [], obs: [], fvgs: [], eqs: [], bias: new Int8Array(b.length), range: null };
   let lastH = null, lastL = null, prevH = null, prevL = null, trend = 0;
   const actOB = [], actFV = [], actEQ = [];
   for (let j = 0; j < n; j++) {
@@ -78,6 +78,8 @@ function computeSMC(b, end, L, at) {
         prevL = sw; lastL = sw; R.swings.push(sw);
       }
     }
+    if (lastL && !lastL.broken && !lastL.swept && x.low < lastL.price && x.close > lastL.price) { lastL.swept = true; R.sweeps.push({ dir: -1, idx: j, price: lastL.price, k: 'swing low' }); }
+    if (lastH && !lastH.broken && !lastH.swept && x.high > lastH.price && x.close < lastH.price) { lastH.swept = true; R.sweeps.push({ dir: 1, idx: j, price: lastH.price, k: 'swing high' }); }
     let brk = 0;
     if (lastH && !lastH.broken && x.close > lastH.price) {
       lastH.broken = true; R.breaks.push({ type: trend === -1 ? 'CHoCH' : 'BOS', dir: 1, from: lastH.idx, to: j, price: lastH.price }); trend = 1; brk = 1;
@@ -96,7 +98,7 @@ function computeSMC(b, end, L, at) {
     }
     for (let i = actOB.length - 1; i >= 0; i--) { const o = actOB[i]; if (o.created >= j) continue; if ((o.dir > 0 && x.close < o.bottom) || (o.dir < 0 && x.close > o.top)) { o.mit = j; actOB.splice(i, 1); } }
     for (let i = actFV.length - 1; i >= 0; i--) { const f = actFV[i]; if (f.created >= j) continue; if ((f.dir > 0 && x.low <= f.bottom) || (f.dir < 0 && x.high >= f.top)) { f.fill = j; actFV.splice(i, 1); } }
-    for (let i = actEQ.length - 1; i >= 0; i--) { const e = actEQ[i]; if (e.b + L >= j) continue; if ((e.hi && x.high > e.price) || (!e.hi && x.low < e.price)) { e.swept = j; actEQ.splice(i, 1); } }
+    for (let i = actEQ.length - 1; i >= 0; i--) { const e = actEQ[i]; if (e.b + L >= j) continue; if ((e.hi && x.high > e.price) || (!e.hi && x.low < e.price)) { e.swept = j; actEQ.splice(i, 1); R.sweeps.push({ dir: e.hi ? 1 : -1, idx: j, price: e.price, k: e.hi ? 'EQH' : 'EQL' }); } }
     R.bias[j] = trend; if (brk) R.bias[j] = brk;
   }
   const w = Math.min(n, 150); let hi = -Infinity, lo = Infinity, hiI = 0, loI = 0;
@@ -122,7 +124,7 @@ function srLevels(b, at) {
 
 /* Signal engine: confluence of trend, SMC structure, zone rejection, momentum. Uses closed bars only. */
 function runEngine(b, cfg) {
-  const n = b.length, closed = n - 1;
+  const n = b.length, closed = cfg.allClosed ? n : n - 1;
   const out = { sigs: [], active: null, smc: null, stats: null, atr: null };
   if (n < 60) return out;
   const C = cl(b), at = atr(b, 14), e50 = ema(C, 50), e200 = ema(C, Math.min(200, Math.floor(n / 3))), r = rsi(C, 14), st = supertrend(b, 10, 3).d;
@@ -147,7 +149,7 @@ function runEngine(b, cfg) {
   let zi = 0; const live = [];
   for (let i = start; i < closed; i++) {
     while (zi < zones.length && zones[zi].created < i) live.push(zones[zi++]);
-    if (act) { if (resolve(act, i)) act = null; continue; }
+    if (act) { if (resolve(act, i)) act = null; if (!cfg.noBlock) continue; }
     const A = at[i]; if (!A || e200[i] == null) continue;
     const x = b[i];
     for (const dir of [1, -1]) {
@@ -173,11 +175,11 @@ function runEngine(b, cfg) {
       let risk = dir > 0 ? x.close - (lo - 0.2 * A) : (hi + 0.2 * A) - x.close;
       risk = Math.min(Math.max(risk, 0.6 * A), 3 * A);
       const e = x.close;
-      act = { dir, idx: i, entry: e, sl: e - dir * risk, sl0: e - dir * risk, tp1: e + dir * risk * cfg.rr1, tp2: e + dir * risk * cfg.rr2, risk, score: sc, reasons: rs, hit1: false, exitIdx: null, exit: null, R: null };
+      act = { dir, idx: i, entry: e, sl: e - dir * risk, sl0: e - dir * risk, tp1: e + dir * risk * cfg.rr1, tp2: e + dir * risk * cfg.rr2, risk, score: sc, grade: sc >= 5 ? 'A+' : sc >= 4 ? 'A' : sc >= 3 ? 'B' : 'C', reasons: rs, hit1: false, exitIdx: null, exit: null, R: null };
       sigs.push(act); break;
     }
   }
-  if (act) { if (closed > act.idx) resolve(act, closed); if (act.exitIdx != null) act = null; }
+  if (act) { if (!cfg.allClosed && closed > act.idx) resolve(act, closed); if (act.exitIdx != null) act = null; }
   out.sigs = sigs; out.active = act;
   const done = sigs.filter(s => s.exitIdx != null);
   const wins = done.filter(s => s.R > 0), gw = wins.reduce((a, s) => a + s.R, 0), gl = -done.filter(s => s.R < 0).reduce((a, s) => a + s.R, 0);
@@ -199,5 +201,61 @@ function analyze(b, len) {
   return { score, ema: emaS, bias, st: sd, rsi: rv, atr: at[i], atrPct: at[i] / px * 100, atrAvg: sma(at.map(x => x ?? 0), 50)[i], px, smc, lastBrk, e50: e50[i], e200: e200[i] };
 }
 
-window.CX = { sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL, analyze };
+/* ---------- alert conditions: each returns false or { dir, msg } for closed bar i ---------- */
+function actx(b, tz, len) {
+  const m = {}, g = (k, f) => (k in m ? m[k] : (m[k] = f()));
+  const c = { b, tz, len: len || 5, g, C: () => g('C', () => cl(b)), at: () => g('at', () => atr(b, 14)), E: n => g('e' + n, () => ema(c.C(), n)), smc: () => g('smc', () => computeSMC(b, b.length, c.len, c.at())) };
+  return c;
+}
+const up = x => x.close > x.open, dn = x => x.close < x.open;
+const okDir = (p, d) => !p.dir || p.dir === 'both' || (p.dir === 'up') === (d > 0);
+const f2 = v => Math.abs(v) >= 1000 ? v.toFixed(1) : v.toFixed(2);
+const COND = {
+  sweep_choch: { n: 'Liquidity sweep → CHoCH', p: { dir: 'both', win: 20 }, f(c, i, p) {
+    const s = c.smc(), br = s.breaks.find(x => x.to === i && x.type === 'CHoCH'); if (!br || !okDir(p, br.dir)) return false;
+    const sw = s.sweeps.filter(w => w.dir === -br.dir && w.idx <= i && w.idx >= i - p.win).pop(); if (!sw) return false;
+    return { dir: br.dir, msg: `${br.dir > 0 ? 'Bullish' : 'Bearish'} CHoCH at ${f2(br.price)} after ${sw.k} sweep ${f2(sw.price)}` }; } },
+  sweep: { n: 'Liquidity sweep', p: { dir: 'both' }, f(c, i, p) { const w = c.smc().sweeps.find(x => x.idx === i); if (!w || !okDir(p, -w.dir)) return false; return { dir: -w.dir, msg: `${w.dir > 0 ? 'Buy-side' : 'Sell-side'} liquidity swept (${w.k} ${f2(w.price)})` }; } },
+  structure: { n: 'BOS / CHoCH', p: { type: 'any', dir: 'both' }, f(c, i, p) { const br = c.smc().breaks.find(x => x.to === i); if (!br || (p.type !== 'any' && br.type !== p.type) || !okDir(p, br.dir)) return false; return { dir: br.dir, msg: `${br.type} ${br.dir > 0 ? 'bullish' : 'bearish'} at ${f2(br.price)}` }; } },
+  ema_cross: { n: 'Price crosses EMA', p: { len: 5, dir: 'both' }, f(c, i, p) { const e = c.E(p.len), C = c.C(); if (e[i] == null || e[i - 1] == null) return false; const d = C[i - 1] <= e[i - 1] && C[i] > e[i] ? 1 : C[i - 1] >= e[i - 1] && C[i] < e[i] ? -1 : 0; if (!d || !okDir(p, d)) return false; return { dir: d, msg: `Price crossed ${d > 0 ? 'above' : 'below'} EMA ${p.len} (${f2(e[i])})` }; } },
+  ema_ema: { n: 'EMA crosses EMA', p: { fast: 9, slow: 21, dir: 'both' }, f(c, i, p) { const a = c.E(p.fast), b = c.E(p.slow); if (a[i - 1] == null || b[i - 1] == null) return false; const d = a[i - 1] <= b[i - 1] && a[i] > b[i] ? 1 : a[i - 1] >= b[i - 1] && a[i] < b[i] ? -1 : 0; if (!d || !okDir(p, d)) return false; return { dir: d, msg: `EMA ${p.fast} crossed ${d > 0 ? 'above' : 'below'} EMA ${p.slow}` }; } },
+  ema_pullback: { n: 'EMA touch continuation', p: { len: 5, dir: 'both' }, f(c, i, p) {
+    if (i < 3) return false; const b = c.b, e = c.E(p.len), tol = 0.05 * (c.at()[i] || 0); if (e[i - 1] == null) return false;
+    const x0 = b[i - 2], x1 = b[i - 1], x2 = b[i];
+    if (okDir(p, -1) && dn(x0) && up(x1) && x1.high >= e[i - 1] - tol && dn(x2) && x2.close < x1.low && x2.close < e[i]) return { dir: -1, msg: `Red → green touched EMA ${p.len} → red continuation down` };
+    if (okDir(p, 1) && up(x0) && dn(x1) && x1.low <= e[i - 1] + tol && up(x2) && x2.close > x1.high && x2.close > e[i]) return { dir: 1, msg: `Green → red touched EMA ${p.len} → green continuation up` };
+    return false; } },
+  rsi: { n: 'RSI crosses level', p: { len: 14, level: 30, dir: 'down' }, f(c, i, p) { const r = c.g('rsi' + p.len, () => rsi(c.C(), p.len)); if (r[i - 1] == null) return false; const d = r[i - 1] <= p.level && r[i] > p.level ? 1 : r[i - 1] >= p.level && r[i] < p.level ? -1 : 0; if (!d || !okDir(p, d)) return false; return { dir: d, msg: `RSI ${p.len} crossed ${d > 0 ? 'above' : 'below'} ${p.level} (${r[i].toFixed(1)})` }; } },
+  st_flip: { n: 'Supertrend flip', p: { len: 10, mult: 3, dir: 'both' }, f(c, i, p) { const d = c.g('st' + p.len + p.mult, () => supertrend(c.b, p.len, p.mult).d); if (d[i] === d[i - 1] || !okDir(p, d[i])) return false; return { dir: d[i], msg: `Supertrend flipped ${d[i] > 0 ? 'bullish' : 'bearish'}` }; } },
+  macd: { n: 'MACD cross', p: { dir: 'both' }, f(c, i, p) { const [m, g] = c.g('macd', () => IND.macd.calc(c.b, IND.macd.p)); if (m[i - 1] == null || g[i - 1] == null) return false; const d = m[i - 1] <= g[i - 1] && m[i] > g[i] ? 1 : m[i - 1] >= g[i - 1] && m[i] < g[i] ? -1 : 0; if (!d || !okDir(p, d)) return false; return { dir: d, msg: `MACD crossed ${d > 0 ? 'above' : 'below'} signal` }; } },
+  zone: { n: 'Price enters OB / FVG', p: { zone: 'any', dir: 'both' }, f(c, i, p) {
+    const s = c.smc(), b = c.b, x = b[i], pv = b[i - 1];
+    const zs = [...(p.zone !== 'FVG' ? s.obs.map(o => ({ ...o, k: 'OB', end: o.mit })) : []), ...(p.zone !== 'OB' ? s.fvgs.map(f => ({ ...f, k: 'FVG', end: f.fill })) : [])];
+    for (const z of zs) { if (z.created >= i || (z.end != null && z.end < i) || !okDir(p, z.dir)) continue; const inN = x.low <= z.top && x.high >= z.bottom, inP = pv.low <= z.top && pv.high >= z.bottom; if (inN && !inP) return { dir: z.dir, msg: `Price entered ${z.dir > 0 ? 'bullish' : 'bearish'} ${z.k} ${f2(z.bottom)}–${f2(z.top)}` }; }
+    return false; } },
+  pdhl: { n: 'PDH / PDL break', p: { dir: 'both' }, f(c, i, p) {
+    const b = c.b, day = t => Math.floor((t - c.tz) / 86400), d0 = day(b[i].time); let hi = -Infinity, lo = Infinity, k = i;
+    while (k >= 0 && day(b[k].time) === d0) k--; if (k < 0) return false; const d1 = day(b[k].time); let seen = 0;
+    while (k >= 0 && day(b[k].time) === d1) { hi = Math.max(hi, b[k].high); lo = Math.min(lo, b[k].low); k--; seen++; }
+    if (k < 0 && seen < 3) return false;
+    const pc = b[i - 1].close, cc = b[i].close;
+    if (okDir(p, 1) && pc <= hi && cc > hi) return { dir: 1, msg: `Closed above PDH ${f2(hi)}` };
+    if (okDir(p, -1) && pc >= lo && cc < lo) return { dir: -1, msg: `Closed below PDL ${f2(lo)}` };
+    return false; } },
+  signal: { n: 'ChartX signal', p: { grade: 'A+', dir: 'both' }, f(c, i, p) {
+    const e = c.g('eng', () => runEngine(c.b.slice(0, i + 1), { sens: 2, rr1: 1.5, rr2: 3, len: c.len, allClosed: true, noBlock: true }));
+    const s = e.sigs.find(x => x.idx === i); if (!s || !okDir(p, s.dir)) return false;
+    const rank = { 'A+': 4, A: 3, B: 2, C: 1 }; if (rank[s.grade] < rank[p.grade]) return false;
+    return { dir: s.dir, msg: `${s.grade} ${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp2)}` }; } },
+  trend: { n: 'Filter: trend', filter: true, p: { dir: 'up' }, f(c, i, p) { const C = c.C(), a = c.E(50), b = c.E(200); if (b[i] == null) return false; const d = C[i] > b[i] && a[i] > b[i] ? 1 : C[i] < b[i] && a[i] < b[i] ? -1 : 0; return d && okDir(p, d) ? { dir: d, msg: `Trend ${d > 0 ? 'up' : 'down'} (EMA 50/200)` } : false; } },
+  pd: { n: 'Filter: premium / discount', filter: true, p: { zone: 'discount' }, f(c, i, p) { const r = c.smc().range; if (!r) return false; const pct = (c.b[i].close - r.lo) / ((r.hi - r.lo) || 1); const ok = p.zone === 'discount' ? pct < 0.5 : pct > 0.5; return ok ? { dir: 0, msg: `In ${p.zone} (${(pct * 100).toFixed(0)}% of range)` } : false; } },
+  session: { n: 'Filter: session', filter: true, p: { s: 'london_ny' }, f(c, i, p) { const h = ((((c.b[i].time - c.tz) % 86400) + 86400) % 86400) / 3600; const L = h >= 7 && h < 16, N = h >= 13 && h < 22, A = h < 8; const ok = p.s === 'london_ny' ? (L || N) : p.s === 'london' ? L : p.s === 'ny' ? N : A; return ok ? { dir: 0, msg: '' } : false; } },
+};
+function evalAlert(c, i, conds) {
+  const parts = []; let dir = 0;
+  for (const q of conds) { const d = COND[q.t]; if (!d) return false; const r = d.f(c, i, { ...d.p, ...q.p }); if (!r) return false; if (r.msg) parts.push(r.msg); if (r.dir) dir = dir || r.dir; }
+  return { dir, msg: parts.join(' · ') };
+}
+
+window.CX = { COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL, analyze };
 })();

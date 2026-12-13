@@ -148,7 +148,7 @@ function setMarkers() {
   if (!S.sig.on) { markers.setMarkers([]); return; }
   const m = [];
   for (const s of eng.sigs.slice(-60)) {
-    m.push({ time: bars[s.idx].time, position: s.dir > 0 ? 'belowBar' : 'aboveBar', color: s.dir > 0 ? C.bull : C.bear, shape: s.dir > 0 ? 'arrowUp' : 'arrowDown', text: s.dir > 0 ? 'BUY' : 'SELL' });
+    m.push({ time: bars[s.idx].time, position: s.dir > 0 ? 'belowBar' : 'aboveBar', color: s.dir > 0 ? C.bull : C.bear, shape: s.dir > 0 ? 'arrowUp' : 'arrowDown', text: (s.dir > 0 ? 'BUY ' : 'SELL ') + s.grade });
     if (s.exitIdx != null) m.push({ time: bars[s.exitIdx].time, position: s.dir > 0 ? 'aboveBar' : 'belowBar', color: s.R > 0 ? C.bull : s.R === 0 ? C.mut : C.bear, shape: 'circle', text: s.exit });
   }
   m.sort((a, b) => a.time - b.time);
@@ -188,7 +188,7 @@ async function load() {
   src = { ex: got.ex, sym: got.sym }; bars = got.d;
   makeMain(); fullRender(true);
   showLoader(false);
-  if (changed) { feeds[S.sym].connect(); fetch24h(S.sym); }
+  if (changed) { feeds[S.sym].connect(); fetch24h(S.sym); Object.keys(mon).filter(k => k.startsWith(S.sym + '|')).forEach(monLoad); }
   renderSyms();
   subscribeKline();
   loadDaily();
@@ -303,7 +303,7 @@ class Feed {
     this.subs.add(this.sym + '@miniTicker');
     const urls = EX[this.ex].ws, ws = new WebSocket(urls[this.wi % urls.length]);
     this.ws = ws;
-    ws.onopen = () => { this.retry = 0; this.send('SUBSCRIBE', [...this.subs]); if (this.key === S.sym) setStatus('live', 'Live'); if (this.opened && this.key === S.sym) gapFill(); this.opened = true; };
+    ws.onopen = () => { this.retry = 0; this.send('SUBSCRIBE', [...this.subs]); if (this.key === S.sym) setStatus('live', 'Live'); if (this.opened) { if (this.key === S.sym) gapFill(); Object.keys(mon).filter(k => k.startsWith(this.key + '|')).forEach(monLoad); } this.opened = true; };
     ws.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (m.e === 'kline') onKline(this.key, m); else if (m.e === '24hrMiniTicker') onTicker(this.key, m); };
     ws.onclose = () => { if (this.key === S.sym) setStatus('wait', 'Reconnecting'); this.retry++; if (this.retry > 2) this.wi++; this.rt = setTimeout(() => this.connect(), Math.min(10000, 400 * 2 ** this.retry)); };
     ws.onerror = () => { try { ws.close(); } catch (e) { } };
@@ -314,12 +314,10 @@ class Feed {
   alive() { return this.ws && this.ws.readyState <= 1; }
 }
 const feeds = { XAU: new Feed('XAU'), BTC: new Feed('BTC') };
-function subscribeKline() {
-  for (const k in feeds) { const f = feeds[k]; for (const s of [...f.subs]) if (s.includes('@kline_')) f.unsub(s); }
-  feeds[S.sym].sub(`${src.sym.toLowerCase()}@kline_${S.tf}`);
-}
+function subscribeKline() { syncSubs(); }
 function onKline(key, m) {
   const k = m.k;
+  monKline(key, m);
   if (key !== S.sym || !src || k.i !== S.tf || k.s !== src.sym || !bars.length) return;
   const b = { time: k.t / 1000 + TZ, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
   const last = bars[bars.length - 1]; let nb = false;
@@ -764,9 +762,9 @@ const CTYPES = [['candle', 'Candles'], ['hollow', 'Hollow'], ['ha', 'Heikin Ashi
 function renderHbtns() {
   $('#hbtns').innerHTML = `<button class="hb" data-h="ctype" title="Chart type">${IC.candle}<span class="t">${CTYPES.find(c => c[0] === S.ctype)[1]}</span></button>` +
     `<button class="hb" data-h="ind">${IC.ind}<span class="t">Indicators</span></button><button class="hb${S.smc.on ? ' on' : ''}" data-h="smc">${IC.smc}<span class="t">SMC</span></button>` +
-    `<button class="hb${S.cleanBackup ? ' on' : ''}" data-h="clean" title="Clean chart">${IC.clean}<span class="t">Clean</span></button>` +
+    `<button class="hb" data-h="alerts" title="Alerts">${IC.alert}<span class="t">Alerts</span></button><button class="hb${S.cleanBackup ? ' on' : ''}" data-h="clean" title="Clean chart">${IC.clean}<span class="t">Clean</span></button>` +
     `<button class="hb" data-h="full" title="Fullscreen" aria-label="Fullscreen">${IC.full}</button><button class="hb${S.side ? ' on' : ''}" data-h="side" title="Signals panel" aria-label="Signals panel">${IC.side}</button>`;
-  $('#bnav').innerHTML = [['draw', 'Draw', IC.draw], ['ind', 'Indicators', IC.ind], ['smc', 'SMC', IC.smc], ['sig', 'Signals', IC.sig], ['more', 'More', IC.more]]
+  $('#bnav').innerHTML = [['draw', 'Draw', IC.draw], ['ind', 'Indicators', IC.ind], ['smc', 'SMC', IC.smc], ['alerts', 'Alerts', IC.alert], ['sig', 'Signals', IC.sig], ['more', 'More', IC.more]]
     .map(([k, n, ic]) => `<button data-h="${k}" class="${(k === 'draw' && $('#drawbar').classList.contains('show')) || (k === 'smc' && S.smc.on) ? 'on' : ''}">${ic}${n}</button>`).join('');
 }
 document.addEventListener('click', e => {
@@ -781,6 +779,7 @@ document.addEventListener('click', e => {
   else if (h === 'draw') { $('#drawbar').classList.toggle('show'); if (!$('#drawbar').classList.contains('show')) setTool('cursor'); }
   else if (h === 'sig') { $('#side').classList.add('open'); $('#scrim').classList.add('show'); }
   else if (h === 'more') openMore();
+  else if (h === 'alerts') openAlerts();
   renderHbtns();
 });
 function toggleClean() {
@@ -859,7 +858,7 @@ function renderSide() {
   else if (!show) sigCard = `<div class="empty">Abhi koi setup nahi bana. Engine har candle close pe check karta hai.</div>`;
   else {
     const s = show, L = s.dir > 0;
-    sigCard = `<div style="display:flex;justify-content:space-between;align-items:center"><span class="sig-dir ${L ? 'long' : 'short'}">${L ? '▲ BUY' : '▼ SELL'}</span><span class="note">${a ? 'Active · ' : 'Closed · '}${ago(s.idx)}</span></div>
+    sigCard = `<div style="display:flex;justify-content:space-between;align-items:center"><span><span class="sig-dir ${L ? 'long' : 'short'}">${L ? '▲ BUY' : '▼ SELL'}</span> <span class="grade g${s.grade.replace('+', 'p')}">${s.grade}</span></span><span class="note">${a ? 'Active · ' : 'Closed · '}${ago(s.idx)}</span></div>
     <div class="kv num"><span>Entry</span><b>${fmt(s.entry)}</b><span>Stop loss</span><b class="dn">${fmt(s.hit1 ? s.entry : s.sl)}${s.hit1 ? ' (BE)' : ''}</b><span>TP1 · ${S.sig.rr1}R</span><b class="up">${fmt(s.tp1)}</b><span>TP2 · ${S.sig.rr2}R</span><b class="up">${fmt(s.tp2)}</b><span>Risk</span><b>${fmt(s.risk)} pts</b>
     <span>${a ? 'Live P&L' : 'Result'}</span><b id="${a ? 'liveR' : ''}" class="${a ? '' : (s.R > 0 ? 'up' : s.R < 0 ? 'dn' : '')}">${a ? '' : `${s.exit} ${s.R >= 0 ? '+' : ''}${s.R.toFixed(2)}R`}</b></div>
     <ul class="reasons">${s.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>`;
@@ -986,6 +985,149 @@ function toast(t, b, cls = '', ms = 4200) {
   while ($('#toasts').children.length > 3) $('#toasts').firstChild.remove();
 }
 
+/* ---------- condition alerts ---------- */
+const PRESETS = [
+  ['Liquidity sweep → CHoCH', '15m', [{ t: 'sweep_choch', p: {} }]],
+  ['Price × EMA 5', '1h', [{ t: 'ema_cross', p: { len: 5 } }]],
+  ['EMA 5 touch continuation', '15m', [{ t: 'ema_pullback', p: { len: 5 } }]],
+  ['Sweep → CHoCH · London/NY', '15m', [{ t: 'sweep_choch', p: {} }, { t: 'session', p: { s: 'london_ny' } }]],
+  ['A+ signal', '15m', [{ t: 'signal', p: { grade: 'A+' } }]],
+  ['CHoCH', '15m', [{ t: 'structure', p: { type: 'CHoCH' } }]],
+  ['BOS', '1h', [{ t: 'structure', p: { type: 'BOS' } }]],
+  ['Liquidity sweep', '15m', [{ t: 'sweep', p: {} }]],
+  ['Price enters OB / FVG', '15m', [{ t: 'zone', p: { zone: 'any' } }]],
+  ['PDH / PDL break', '15m', [{ t: 'pdhl', p: {} }]],
+  ['EMA 9 × EMA 21', '15m', [{ t: 'ema_ema', p: { fast: 9, slow: 21 } }]],
+  ['RSI below 30', '15m', [{ t: 'rsi', p: { level: 30, dir: 'down' } }]],
+  ['RSI above 70', '15m', [{ t: 'rsi', p: { level: 70, dir: 'up' } }]],
+  ['Supertrend flip', '1h', [{ t: 'st_flip', p: {} }]],
+  ['MACD cross', '1h', [{ t: 'macd', p: {} }]],
+  ['Bull CHoCH in discount + trend up', '15m', [{ t: 'structure', p: { type: 'CHoCH', dir: 'up' } }, { t: 'pd', p: { zone: 'discount' } }, { t: 'trend', p: { dir: 'up' } }]],
+];
+const mkAlert = (name, sym, tf, conds) => ({ id: uid(), name, sym, tf, conds: JSON.parse(JSON.stringify(conds)), on: true, every: true });
+let alerts = store.get('alerts', null);
+if (!alerts) alerts = PRESETS.slice(0, 3).map(([n, tf, c]) => mkAlert(n, 'both', tf, c));
+let alog = store.get('alog', []);
+const saveAlerts = () => store.set('alerts', alerts);
+const mon = {};
+const symList = a => a.sym === 'both' ? ['XAU', 'BTC'] : [a.sym];
+function monKeys() { const k = new Set(); for (const a of alerts) if (a.on) for (const sy of symList(a)) k.add(sy + '|' + a.tf); return k; }
+async function monLoad(key) {
+  const [sym, tf] = key.split('|'), m = mon[key] || (mon[key] = { bars: [], lastEval: 0 });
+  m.loading = true;
+  try { const [ex, sy] = symSrc[sym]; const d = await fetchK(ex, sy, tf, Math.min(EX[ex].max, 1000)); m.bars = d; m.src = sy; m.lastEval = d.length > 1 ? d[d.length - 2].time : 0; }
+  catch (e) { setTimeout(() => { if (mon[key]) monLoad(key); }, 15000); }
+  m.loading = false;
+}
+function syncSubs() {
+  const want = { XAU: new Set(), BTC: new Set() };
+  if (src) want[S.sym].add(`${src.sym.toLowerCase()}@kline_${S.tf}`);
+  const keys = monKeys();
+  for (const k of keys) { const [sym, tf] = k.split('|'); want[sym].add(`${symSrc[sym][1].toLowerCase()}@kline_${tf}`); if (!mon[k]) monLoad(k); }
+  for (const k of Object.keys(mon)) if (!keys.has(k)) delete mon[k];
+  for (const sym in feeds) { const f = feeds[sym]; for (const x of [...f.subs]) if (x.includes('@kline_') && !want[sym].has(x)) f.unsub(x); for (const x of want[sym]) f.sub(x); }
+}
+function monKline(sym, m) {
+  const k = m.k, st = mon[sym + '|' + k.i];
+  if (!st || st.loading || !st.bars.length || k.s !== st.src) return;
+  const b = { time: k.t / 1000 + TZ, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }, B = st.bars, last = B[B.length - 1];
+  if (b.time === last.time) Object.assign(last, b);
+  else if (b.time > last.time) { B.push(b); if (B.length > 1500) B.splice(0, B.length - 1200); const p = B[B.length - 2]; if (p.time > st.lastEval) { st.lastEval = p.time; runAlerts(sym, k.i, B.length - 2); } }
+  else return;
+  if (k.x && b.time > st.lastEval) { st.lastEval = b.time; runAlerts(sym, k.i, B.length - 1); }
+}
+function runAlerts(sym, tf, i) {
+  const st = mon[sym + '|' + tf]; if (!st) return;
+  const c = CX.actx(st.bars.slice(0, i + 1), TZ, S.smc.len); let ch = false;
+  for (const a of alerts) {
+    if (!a.on || a.tf !== tf || !symList(a).includes(sym)) continue;
+    let res = false; try { res = CX.evalAlert(c, i, a.conds); } catch (e) { res = false; }
+    if (!res) continue;
+    fireAlert(a, sym, tf, res, st.bars[i]);
+    if (!a.every) { a.on = false; ch = true; }
+  }
+  if (ch) { saveAlerts(); syncSubs(); }
+}
+function sendTelegram(text) {
+  const t = S.tg || {}; if (!t.token || !t.chat) return;
+  try { fetch(`https://api.telegram.org/bot${encodeURIComponent(t.token)}/sendMessage`, { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ chat_id: t.chat, text }) }).catch(() => { }); } catch (e) { }
+}
+function fireAlert(a, sym, tf, res, bar) {
+  const arrow = res.dir > 0 ? '▲ ' : res.dir < 0 ? '▼ ' : '';
+  const title = `${arrow}${a.name} · ${SYMS[sym].name} ${tf}`, body = `${res.msg} · price ${fmt(bar.close, SYMS[sym].dp)}`;
+  toast(title, body, res.dir > 0 ? 'long' : res.dir < 0 ? 'short' : '', 9000);
+  beep(res.dir >= 0); navigator.vibrate?.([250, 100, 250, 100, 250]); sysNotify(title, body, true);
+  sendTelegram(`ChartX alert\n${title}\n${body}`);
+  alog.unshift({ t: Date.now(), name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close }); alog = alog.slice(0, 60); store.set('alog', alog);
+  if ($('#alog')) renderAlog();
+}
+const OPTS = { dir: [['both', 'Both'], ['up', 'Bullish / up'], ['down', 'Bearish / down']], type: [['any', 'Any'], ['BOS', 'BOS'], ['CHoCH', 'CHoCH']], grade: [['A+', 'A+ only'], ['A', 'A or better'], ['B', 'B or better']], s: [['london_ny', 'London + NY'], ['london', 'London'], ['ny', 'New York'], ['asia', 'Asia']] };
+const optFor = (t, k) => k === 'zone' ? (t === 'pd' ? [['discount', 'Discount'], ['premium', 'Premium']] : [['any', 'OB or FVG'], ['OB', 'Order block'], ['FVG', 'FVG']]) : OPTS[k];
+const PLAB = { len: 'EMA', fast: 'Fast', slow: 'Slow', level: 'Level', mult: 'Mult', win: 'Within bars', dir: 'Direction', type: 'Type', zone: 'Zone', grade: 'Grade', s: 'Session' };
+const condTxt = q => { const d = CX.COND[q.t], p = { ...d.p, ...q.p }; const ex = Object.entries(p).filter(([k, v]) => !(k === 'dir' && v === 'both') && !(k === 'type' && v === 'any')).map(([k, v]) => (optFor(q.t, k)?.find(o => o[0] === v)?.[1]) || v).join(' '); return d.n + (ex ? ' (' + ex + ')' : ''); };
+const symTxt = x => x === 'both' ? 'Gold + BTC' : SYMS[x].label;
+function renderAlog() {
+  const el = $('#alog'); if (!el) return;
+  el.innerHTML = alog.slice(0, 20).map(l => `<div><span class="tag ${l.dir > 0 ? 'l' : l.dir < 0 ? 's' : ''}">${SYMS[l.sym].name.split('/')[0]} ${l.tf}</span><span>${esc(l.name)}<br><span class="note">${esc(l.msg)}</span></span><span class="note">${new Date(l.t).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></div>`).join('') || '<span class="empty">Abhi koi alert trigger nahi hua.</span>';
+}
+function openAlerts() {
+  const draft = { sym: 'both', tf: '15m', conds: [{ t: 'sweep_choch', p: {} }], every: true, name: '' };
+  let qsym = 'both';
+  const html = `<div class="sw-row"><span>Phone notifications<small>Alert aaye to notification + vibration</small></span><span class="tg${S.sig.notify ? ' on' : ''}" data-a="notify" role="switch" tabindex="0"></span></div>
+   <div class="sw-row"><span>Sound</span><span class="tg${S.sig.sound ? ' on' : ''}" data-a="sound" role="switch" tabindex="0"></span></div>
+   <div class="sub">Your alerts</div><div id="alist" style="display:grid;gap:8px"></div>
+   <div class="sub">Quick add</div><div class="seg" id="qsym">${[['both', 'Gold + BTC'], ['XAU', 'Gold'], ['BTC', 'BTC']].map(([k, n]) => `<button data-qs="${k}" class="${k === 'both' ? 'on' : ''}">${n}</button>`).join('')}</div>
+   <div class="grid-add">${PRESETS.map((p, i) => `<button class="chip${i < 3 ? ' gold' : ''}" data-pre="${i}">${p[0]}<br><span class="note">${p[1]}</span></button>`).join('')}</div>
+   <div class="sub">Build custom alert</div><div class="irow" id="builder"></div>
+   <div class="sub">Telegram alerts (optional)</div>
+   <div class="irow"><p class="note" style="margin:0">Telegram pe @BotFather → /newbot se bot banao, token yahan daalo. Phir apne bot ko "hi" bhejo, aur @userinfobot se apna chat id lo. Ye sirf tumhare phone mein save hota hai.</p>
+    <input type="text" id="tgtok" placeholder="Bot token" value="${esc(S.tg?.token || '')}" autocomplete="off"><input type="text" id="tgchat" placeholder="Chat id" value="${esc(S.tg?.chat || '')}" inputmode="numeric" autocomplete="off">
+    <div style="display:flex;gap:8px"><button class="btn ghost" id="tgsave" style="flex:1">Save</button><button class="btn ghost" id="tgtest" style="flex:1">Send test</button></div></div>
+   <div class="sub">Alert history</div><div class="hist" id="alog"></div>
+   <p class="note">Alerts candle close pe confirm hote hain. App khula ya background mein chalna chahiye — app band (swipe-kill) karoge to alert nahi aayega. Price level alert ke liye drawing tools ka ghanti wala tool use karo.</p>`;
+  openSheet('Alerts', html, el => {
+    const list = () => {
+      el.querySelector('#alist').innerHTML = alerts.map(a => `<div class="irow" data-id="${a.id}"><div class="t"><span>${esc(a.name)}</span><span style="display:flex;gap:6px;align-items:center"><span class="tg${a.on ? ' on' : ''}" data-x="on" role="switch" tabindex="0"></span><button class="del" data-x="del" aria-label="Delete alert">${IC.trash}</button></span></div>
+        <div class="note">${symTxt(a.sym)} · ${a.tf} · ${a.every ? 'every time' : 'once'}<br>${a.conds.map(condTxt).map(esc).join(' + ')}</div></div>`).join('') || '<div class="empty">Koi alert nahi. Neeche se add karo.</div>';
+    };
+    const builder = () => {
+      const b = el.querySelector('#builder');
+      b.innerHTML = `<div class="seg">${[['both', 'Gold + BTC'], ['XAU', 'Gold'], ['BTC', 'BTC']].map(([k, n]) => `<button data-bs="${k}" class="${draft.sym === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+       <div class="seg" style="flex-wrap:wrap">${TFS.map(([k]) => `<button data-btf="${k}" class="${draft.tf === k ? 'on' : ''}">${k}</button>`).join('')}</div>
+       ${draft.conds.map((q, ci) => { const d = CX.COND[q.t], p = { ...d.p, ...q.p }; return `<div style="display:grid;gap:6px;border-top:1px solid var(--bd);padding-top:8px"><div style="display:flex;gap:6px;align-items:center">${ci ? '<b class="note">AND</b>' : ''}<select data-ct="${ci}" class="sel">${Object.entries(CX.COND).map(([k, v]) => `<option value="${k}"${k === q.t ? ' selected' : ''}>${v.n}</option>`).join('')}</select>${draft.conds.length > 1 ? `<button class="del" data-rc="${ci}" aria-label="Remove condition">${IC.x}</button>` : ''}</div>
+         <div class="ps">${Object.entries(p).map(([k, v]) => { const o = optFor(q.t, k); return `<label>${PLAB[k] || k}${o ? `<select class="sel" data-cp="${ci}" data-k="${k}">${o.map(([ov, on]) => `<option value="${ov}"${ov === v ? ' selected' : ''}>${on}</option>`).join('')}</select>` : `<input type="number" data-cp="${ci}" data-k="${k}" value="${v}">`}</label>`; }).join('')}</div></div>`; }).join('')}
+       <button class="chip" data-addc>+ Add condition (AND)</button>
+       <div class="sw-row"><span>Repeat every time</span><span class="tg${draft.every ? ' on' : ''}" data-bev role="switch" tabindex="0"></span></div>
+       <input type="text" id="aname" placeholder="Alert name (optional)" value="${esc(draft.name)}" maxlength="40">
+       <button class="btn" data-bsave>Create alert</button>`;
+    };
+    list(); builder(); renderAlog();
+    el.addEventListener('click', e => {
+      const t = e.target.closest('button,[data-a],[data-x],[data-bev]'); if (!t) return;
+      if (t.dataset.a === 'notify') { if (!S.sig.notify && LN) LN.requestPermissions().then(p => { S.sig.notify = p.display === 'granted'; save(); t.classList.toggle('on', S.sig.notify); }); else if (!S.sig.notify && 'Notification' in window) Notification.requestPermission().then(p => { S.sig.notify = p === 'granted'; save(); t.classList.toggle('on', S.sig.notify); }); else { S.sig.notify = false; save(); t.classList.remove('on'); } return; }
+      if (t.dataset.a === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) beep(true); save(); t.classList.toggle('on', S.sig.sound); return; }
+      if (t.dataset.qs) { qsym = t.dataset.qs; el.querySelectorAll('[data-qs]').forEach(x => x.classList.toggle('on', x === t)); return; }
+      if (t.dataset.pre) { const [n, tf, c] = PRESETS[+t.dataset.pre]; alerts.push(mkAlert(n, qsym, tf, c)); saveAlerts(); syncSubs(); list(); toast('Alert added', `${n} · ${symTxt(qsym)} ${tf}`); return; }
+      const row = t.closest('#alist .irow');
+      if (row && t.dataset.x) { const a = alerts.find(x => x.id === row.dataset.id); if (t.dataset.x === 'on') a.on = !a.on; else alerts = alerts.filter(x => x !== a); saveAlerts(); syncSubs(); list(); return; }
+      if (t.dataset.bs) { draft.sym = t.dataset.bs; builder(); return; }
+      if (t.dataset.btf) { draft.tf = t.dataset.btf; builder(); return; }
+      if (t.dataset.addc !== undefined) { draft.conds.push({ t: 'session', p: {} }); builder(); return; }
+      if (t.dataset.rc) { draft.conds.splice(+t.dataset.rc, 1); builder(); return; }
+      if (t.dataset.bev !== undefined) { draft.every = !draft.every; builder(); return; }
+      if (t.dataset.bsave !== undefined) { const nm = el.querySelector('#aname').value.trim() || draft.conds.map(q => CX.COND[q.t].n).join(' + '); const a = mkAlert(nm, draft.sym, draft.tf, draft.conds); a.every = draft.every; alerts.push(a); saveAlerts(); syncSubs(); list(); toast('Alert created', `${nm} · ${symTxt(draft.sym)} ${draft.tf}`); return; }
+      if (t.id === 'tgsave') { S.tg = { token: el.querySelector('#tgtok').value.trim(), chat: el.querySelector('#tgchat').value.trim() }; save(); toast('Telegram saved', S.tg.token && S.tg.chat ? 'Alerts Telegram pe bhi aayenge' : 'Token aur chat id dono chahiye'); return; }
+      if (t.id === 'tgtest') { S.tg = { token: el.querySelector('#tgtok').value.trim(), chat: el.querySelector('#tgchat').value.trim() }; save(); sendTelegram('ChartX test alert ✅ Telegram connected'); toast('Test sent', 'Telegram check karo'); return; }
+    });
+    el.addEventListener('change', e => {
+      const x = e.target;
+      if (x.dataset.ct) { draft.conds[+x.dataset.ct] = { t: x.value, p: {} }; builder(); }
+      else if (x.dataset.cp) { const q = draft.conds[+x.dataset.cp], k = x.dataset.k, def = CX.COND[q.t].p[k]; q.p[k] = typeof def === 'number' ? (+x.value || def) : x.value; }
+      else if (x.id === 'aname') draft.name = x.value;
+    });
+  });
+}
+
 /* ---------- keyboard ---------- */
 addEventListener('keydown', e => {
   if (e.target.matches('input')) return;
@@ -1001,6 +1143,7 @@ renderSyms(); renderTfs(); renderDrawbar(); renderHbtns();
 makeMain();
 feeds.XAU.connect(); feeds.BTC.connect(); fetch24h('XAU'); fetch24h('BTC');
 load();
+syncSubs();
 if ('serviceWorker' in navigator && !NATIVE && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
-window.__cx = { S, get bars() { return bars; }, get eng() { return eng; }, chart };
+window.__cx = { S, get bars() { return bars; }, get eng() { return eng; }, chart, mon, runAlerts, syncSubs, get alerts() { return alerts; }, feeds };
 })();

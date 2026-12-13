@@ -121,6 +121,9 @@ button{background:none;border:0;cursor:pointer;padding:0}
 .tag{font-size:10.5px;font-weight:700;padding:2px 6px;border-radius:5px}
 .tag.l{background:#16c78422;color:var(--bull)}.tag.s{background:#ea394322;color:var(--bear)}
 .mtf{display:grid;gap:2px;font-size:12px}.mtf div{display:grid;grid-template-columns:34px 1fr auto auto auto 48px;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--bd)}.mtf div>span{color:var(--mut)}.mtf .up,.mtf .dn{font-weight:600}.mtf div>span.up{color:var(--bull)}.mtf div>span.dn{color:var(--bear)}
+.grade{font-size:11px;font-weight:700;padding:3px 7px;border-radius:6px;background:var(--p3);color:var(--mut);vertical-align:2px}.grade.gAp{background:#f3ba2f;color:#16120a}.grade.gA{background:#3a3220;color:var(--gold)}
+.sel{height:34px;background:var(--bg);border:1px solid var(--bd);border-radius:7px;padding:0 6px;font-size:14px;flex:1;max-width:100%}
+.irow .ps label{flex-wrap:wrap}
 .note{font-size:11px;color:var(--mut);line-height:1.5}
 .empty{color:var(--mut);font-size:12.5px}
 /* sheets */
@@ -185,7 +188,7 @@ input:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-o
  #side{position:fixed;left:0;right:0;bottom:0;z-index:50;max-height:78dvh;border-radius:16px 16px 0 0;border:1px solid var(--bd);transform:translateY(105%);transition:transform .25s;display:flex!important;padding-bottom:calc(16px + var(--safe-b))}
  #side.open{transform:none}
  #sheet{left:0;right:0;top:auto;bottom:0;transform:none;width:auto;max-height:82dvh;border-radius:16px 16px 0 0;padding-bottom:var(--safe-b)}
- #bnav{display:grid;grid-template-columns:repeat(5,1fr);background:var(--p1);border-top:1px solid var(--bd);padding-bottom:var(--safe-b)}
+ #bnav{display:grid;grid-template-columns:repeat(6,1fr);background:var(--p1);border-top:1px solid var(--bd);padding-bottom:var(--safe-b)}
  #bnav button{display:grid;justify-items:center;gap:2px;padding:7px 0 6px;font-size:10.5px;color:var(--mut);font-weight:500}
  #bnav button svg{width:21px;height:21px}
  #bnav button.on{color:var(--gold)}

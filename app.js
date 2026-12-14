@@ -1027,12 +1027,15 @@ function openMore() {
    <div class="sw-row"><span>Clean chart<small>Sab hata do, phir sirf apna indicator lagao</small></span><span class="tg${S.cleanBackup ? ' on' : ''}" data-m="clean" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Volume</span><span class="tg${S.vol ? ' on' : ''}" data-m="vol" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Fullscreen</span><button class="btn ghost" data-m="full">Open</button></div>
-   <p class="note">Phone pe app ki tarah use karne ke liye: browser menu → “Add to Home screen” / “Install app”.</p>`;
+   <p class="note">Phone pe app ki tarah use karne ke liye: browser menu → “Add to Home screen” / “Install app”.</p>
+   ${NATIVE ? '' : ADMIN ? '<div class="sw-row"><span>Admin mode on<small>Buy / sell signals dikh rahe hain</small></span><button class="btn ghost" data-m="lock">Lock</button></div>' : '<button class="btn ghost" data-m="admin" style="opacity:.5;font-size:12px">Admin</button>'}`;
   openSheet('More', html, el => {
     el.addEventListener('click', e => {
       const b = e.target.closest('[data-ct],[data-m]'); if (!b) return;
       if (b.dataset.ct) { S.ctype = b.dataset.ct; save(); makeMain(); main.setData(mainData()); volS.setData(bars.map(volPt)); buildInds(); runAll(false); requestDraw(); closeSheets(); return; }
       const m = b.dataset.m;
+      if (m === 'admin') { openAdmin(); return; }
+      if (m === 'lock') { localStorage.removeItem('cx.role'); location.reload(); return; }
       if (m === 'risk') { openRisk(); return; }
       if (m === 'journal') { openJournal(); return; }
       if (m === 'vp') { S.vp = !S.vp; save(); b.classList.toggle('on'); requestDraw(); }
@@ -1110,6 +1113,17 @@ function openJournal() {
         const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(c => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n')], { type: 'text/csv' })); a.download = 'chartx-journal.csv'; a.click();
       }
     });
+  });
+}
+const ADMIN_HASH = '4fc10fa62242fde73de097b5f7d5a9b37fec990f3b75a84d1ab21a75d98ce2fb';
+function openAdmin() {
+  openSheet('Admin unlock', '<input type="password" id="acode" placeholder="Admin code" autocomplete="off"><button class="btn" id="aok">Unlock</button>', el => {
+    const inp = el.querySelector('#acode'); setTimeout(() => inp.focus(), 50);
+    const go = async () => {
+      const h = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(inp.value.trim())))).map(b => b.toString(16).padStart(2, '0')).join('');
+      if (h === ADMIN_HASH) { localStorage.setItem('cx.role', 'admin'); location.reload(); } else { inp.value = ''; toast('Galat code', ''); }
+    };
+    el.querySelector('#aok').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
   });
 }
 function askText(title, val, cb) {

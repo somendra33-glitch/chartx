@@ -6,6 +6,7 @@ const $ = s => document.querySelector(s);
 const store = { get(k, d) { try { const v = localStorage.getItem('cx.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('cx.' + k, JSON.stringify(v)); } catch (e) { } } };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const isMob = () => innerWidth <= 900;
+const ADMIN = window.CX_ROLE === 'admin';
 
 if (!LW) { $('#loader').innerHTML = '<div style="text-align:center;padding:20px">Chart library failed to load.<br>Check your internet and reload.</div>'; return; }
 
@@ -28,7 +29,7 @@ const DEF = {
   sym: 'XAU', tf: '15m', ctype: 'candle', side: true, vol: true, magnet: true, keepTool: false, hideDraw: false,
   inds: [{ id: 1, t: 'ema', p: { len: 21 }, c: ['#f3ba2f'], on: true }, { id: 2, t: 'ema', p: { len: 50 }, c: ['#4ea1ff'], on: true }, { id: 3, t: 'ema', p: { len: 200 }, c: ['#c77dff'], on: true }, { id: 4, t: 'rsi', p: { len: 14 }, c: ['#b48cff'], on: true }],
   smc: { on: true, struct: true, swings: false, ob: true, fvg: true, liq: true, pd: false, sess: true, len: 5 },
-  lv: { sr: true, day: true },
+  lv: { sr: true, day: true, asia: true }, vp: false,
   sig: { on: true, sens: 3, rr1: 1.5, rr2: 3, sound: true, notify: false },
   nextId: 10, cleanBackup: null,
 };
@@ -148,6 +149,7 @@ function setMarkers() {
   if (!S.sig.on) { markers.setMarkers([]); return; }
   const m = [];
   for (const s of eng.sigs.slice(-60)) {
+    if (!ADMIN) { m.push({ time: bars[s.idx].time, position: s.dir > 0 ? 'belowBar' : 'aboveBar', color: s.dir > 0 ? 'rgba(22,199,132,.85)' : 'rgba(234,57,67,.85)', shape: 'circle', text: `${s.dir > 0 ? 'Bull' : 'Bear'} setup ${s.score}` }); continue; }
     m.push({ time: bars[s.idx].time, position: s.dir > 0 ? 'belowBar' : 'aboveBar', color: s.dir > 0 ? C.bull : C.bear, shape: s.dir > 0 ? 'arrowUp' : 'arrowDown', text: (s.dir > 0 ? 'BUY ' : 'SELL ') + s.grade });
     if (s.exitIdx != null) m.push({ time: bars[s.exitIdx].time, position: s.dir > 0 ? 'aboveBar' : 'belowBar', color: s.R > 0 ? C.bull : s.R === 0 ? C.mut : C.bear, shape: 'circle', text: s.exit });
   }
@@ -378,7 +380,9 @@ function draw() {
   if (S.smc.sess && tfs() <= 3600) drawSessions();
   if (S.lv.sr) drawSR();
   if (S.smc.on && eng.smc) drawSMC();
-  if (S.sig.on && eng.active) drawTrade(eng.active);
+  if (ADMIN && S.sig.on && eng.active) drawTrade(eng.active);
+  if (S.lv.asia && tfs() <= 3600) drawAsia();
+  if (S.vp) drawVP();
   if (!S.hideDraw) for (const d of drawings) drawShape(d, d.id === selId);
   if (temp) drawShape(temp, true);
   if (measure) drawMeasure();
@@ -446,6 +450,13 @@ function drawSMC() {
       const y = Y(e.price); seg(XL(e.a), y, XL(e.swept), y, 'rgba(224,162,255,.35)', 1, [1, 3]); label('Sweep', XL(e.swept) + 3, y + (e.hi ? -9 : 9), 'rgba(224,162,255,.8)');
     }
   }
+  if (S.smc.liq && s.sweeps) {
+    for (const w of s.sweeps.filter(w => w.idx > from && w.k.startsWith('swing')).slice(-5)) {
+      const x = XL(w.idx), y = Y(w.price); if (x == null || y == null) continue;
+      seg(x - 14, y, x + 14, y, 'rgba(224,162,255,.8)', 1.5);
+      label('Sweep', x, y + (w.dir > 0 ? -10 : 10), 'rgba(224,162,255,.95)', null, 'center');
+    }
+  }
   if (S.smc.struct) {
     for (const b of s.breaks.slice(-14)) {
       if (b.to < from) continue;
@@ -457,6 +468,32 @@ function drawSMC() {
   if (S.smc.swings) {
     for (const w of s.swings.slice(-40)) { if (w.idx < from) continue; const y = Y(w.price) + (w.hi ? -10 : 10); label(w.lab, XL(w.idx), y, w.lab === 'HH' || w.lab === 'HL' ? C.bull : w.lab === 'H' || w.lab === 'L' ? C.mut : C.bear, null, 'center'); }
   }
+}
+function drawAsia() {
+  let i = bars.length - 1, day = null, hi = -Infinity, lo = Infinity, f = null;
+  for (; i >= 0 && i > bars.length - 2000; i--) {
+    const u = bars[i].time - TZ, h = (((u % 86400) + 86400) % 86400) / 3600, d = Math.floor(u / 86400);
+    if (h < 8) { if (day == null) day = d; if (d !== day) break; hi = Math.max(hi, bars[i].high); lo = Math.min(lo, bars[i].low); f = i; }
+    else if (day != null) break;
+  }
+  if (f == null) return;
+  const x = Math.max(0, XL(f) ?? 0), col = '#4ea1ff';
+  for (const [p, n] of [[hi, 'Asia high $$$'], [lo, 'Asia low $$$']]) { const y = Y(p); if (y == null) continue; seg(x, y, area.w, y, rgba(col, 0.75), 1, [6, 4]); label(n, area.w - 4, y + (n.includes('high') ? -9 : 9), col, 'rgba(11,14,20,.85)', 'right'); }
+}
+function drawVP() {
+  const vr = ts.getVisibleLogicalRange(); if (!vr) return;
+  const i0 = Math.max(0, Math.floor(vr.from)), i1 = Math.min(bars.length - 1, Math.ceil(vr.to)); if (i1 - i0 < 5) return;
+  const p = CX.vprofile(bars, i0, i1, 48); if (!p) return;
+  const W = area.w * 0.2, R = area.w;
+  p.bins.forEach((b, k) => {
+    const y1 = Y(b.hi), y2 = Y(b.lo); if (y1 == null || y2 == null) return;
+    const w = W * b.v / p.max, h = Math.max(1, y2 - y1 - 1), inVA = b.lo >= p.val - 1e-9 && b.hi <= p.vah + 1e-9, a = inVA ? 0.32 : 0.14;
+    const wu = w * (b.v ? b.up / b.v : 0);
+    ctx.fillStyle = k === p.poc ? 'rgba(243,186,47,.55)' : rgba(C.bull, a); ctx.fillRect(R - w, y1, wu, h);
+    ctx.fillStyle = k === p.poc ? 'rgba(243,186,47,.55)' : rgba(C.bear, a); ctx.fillRect(R - w + wu, y1, w - wu, h);
+  });
+  const yp = Y(p.pocPx); if (yp != null) { seg(0, yp, R, yp, 'rgba(243,186,47,.55)', 1, [2, 3]); label('POC ' + fmt(p.pocPx), R - W - 4, yp, '#f3ba2f', 'rgba(11,14,20,.85)', 'right'); }
+  for (const [v, n] of [[p.vah, 'VAH'], [p.val, 'VAL']]) { const y = Y(v); if (y != null) { seg(R - W, y, R, y, 'rgba(200,200,200,.5)', 1, [3, 3]); label(n, R - W - 4, y, '#9aa3b5', null, 'right'); } }
 }
 function posBox(x1, x2, yE, yT, yS, longDir, info) {
   box(x1, yE, x2, yT, 'rgba(22,199,132,.16)'); box(x1, yE, x2, yS, 'rgba(234,57,67,.16)');
@@ -671,7 +708,7 @@ function sysNotify(title, body) {
   else { try { new Notification(title, opt); } catch (e) { } }
 }
 function alertSignal(s) {
-  const L = s.dir > 0, t = `${L ? 'BUY' : 'SELL'} ${SYMS[S.sym].name} · ${S.tf}`, b = `Entry ${fmt(s.entry)} · SL ${fmt(s.sl)} · TP ${fmt(s.tp2)}`;
+  const L = s.dir > 0, t = ADMIN ? `${L ? 'BUY' : 'SELL'} ${SYMS[S.sym].name} · ${S.tf}` : `${L ? 'Bullish' : 'Bearish'} setup · ${SYMS[S.sym].name} ${S.tf}`, b = ADMIN ? `Entry ${fmt(s.entry)} · SL ${fmt(s.sl)} · TP ${fmt(s.tp2)}` : `Confluence ${s.score}: ${s.reasons.slice(0, 3).join(', ')}`;
   toast(t, b, L ? 'long' : 'short'); beep(L); navigator.vibrate?.([180, 80, 180]); sysNotify(t, b);
 }
 function checkAlerts(px) {
@@ -734,12 +771,14 @@ function renderSelTb() {
   if (!d) { el.classList.remove('show'); return; }
   el.innerHTML = PALETTE.map(c => `<button class="c${d.c === c ? ' on' : ''}" data-c="${c}" style="background:${c}" aria-label="Color ${c}"></button>`).join('') +
     (['trend', 'ray', 'ext', 'hline', 'hray', 'vline', 'brush'].includes(d.t) ? `<button class="i" data-w title="Line width" aria-label="Line width"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${d.w || 2}"><path d="M4 12h16"/></svg></button>` : '') +
+    (d.t === 'long' || d.t === 'short' ? `<button class="i" data-size title="Position size" aria-label="Position size" style="width:auto;padding:0 8px;font-size:12px;font-weight:700">Size</button>` : '') +
     (d.t === 'text' ? `<button class="i" data-edit title="Edit text" aria-label="Edit text">${IC.text}</button>` : '') +
     `<button class="i" data-del title="Delete" aria-label="Delete drawing">${IC.trash}</button>`;
   el.classList.add('show');
 }
 $('#seltb').addEventListener('click', e => {
   const b = e.target.closest('button'), d = drawings.find(x => x.id === selId); if (!b || !d) return;
+  if (b.dataset.size !== undefined) { openRisk({ entry: d.pts[0].p, stop: d.pts[2].p, target: d.pts[1].p }); return; }
   pushUndo();
   if (b.dataset.c) d.c = b.dataset.c;
   if (b.dataset.w !== undefined) d.w = (d.w || 2) % 4 + 1;
@@ -763,8 +802,8 @@ function renderHbtns() {
   $('#hbtns').innerHTML = `<button class="hb" data-h="ctype" title="Chart type">${IC.candle}<span class="t">${CTYPES.find(c => c[0] === S.ctype)[1]}</span></button>` +
     `<button class="hb" data-h="ind">${IC.ind}<span class="t">Indicators</span></button><button class="hb${S.smc.on ? ' on' : ''}" data-h="smc">${IC.smc}<span class="t">SMC</span></button>` +
     `<button class="hb" data-h="alerts" title="Alerts">${IC.alert}<span class="t">Alerts</span></button><button class="hb${S.cleanBackup ? ' on' : ''}" data-h="clean" title="Clean chart">${IC.clean}<span class="t">Clean</span></button>` +
-    `<button class="hb" data-h="full" title="Fullscreen" aria-label="Fullscreen">${IC.full}</button><button class="hb${S.side ? ' on' : ''}" data-h="side" title="Signals panel" aria-label="Signals panel">${IC.side}</button>`;
-  $('#bnav').innerHTML = [['draw', 'Draw', IC.draw], ['ind', 'Indicators', IC.ind], ['smc', 'SMC', IC.smc], ['alerts', 'Alerts', IC.alert], ['sig', 'Signals', IC.sig], ['more', 'More', IC.more]]
+    `<button class="hb" data-h="full" title="Fullscreen" aria-label="Fullscreen">${IC.full}</button><button class="hb" data-h="more" title="Tools">${IC.more}<span class="t">Tools</span></button><button class="hb${S.side ? ' on' : ''}" data-h="side" title="${ADMIN ? 'Signals' : 'Analysis'} panel" aria-label="${ADMIN ? 'Signals' : 'Analysis'} panel">${IC.side}</button>`;
+  $('#bnav').innerHTML = [['draw', 'Draw', IC.draw], ['ind', 'Indicators', IC.ind], ['smc', 'SMC', IC.smc], ['alerts', 'Alerts', IC.alert], ['sig', ADMIN ? 'Signals' : 'Analysis', IC.sig], ['more', 'More', IC.more]]
     .map(([k, n, ic]) => `<button data-h="${k}" class="${(k === 'draw' && $('#drawbar').classList.contains('show')) || (k === 'smc' && S.smc.on) ? 'on' : ''}">${ic}${n}</button>`).join('');
 }
 document.addEventListener('click', e => {
@@ -785,10 +824,10 @@ document.addEventListener('click', e => {
 function toggleClean() {
   if (S.cleanBackup) {
     const b = S.cleanBackup; S.inds.forEach(it => { if (b.inds[it.id] != null) it.on = b.inds[it.id]; });
-    S.smc.on = b.smc; S.lv = b.lv; S.sig.on = b.sig; S.vol = b.vol; S.cleanBackup = null; toast('Chart restored', 'Sab indicators wapas on');
+    S.smc.on = b.smc; S.lv = b.lv; S.sig.on = b.sig; S.vol = b.vol; S.vp = !!b.vp; S.cleanBackup = null; toast('Chart restored', 'Sab indicators wapas on');
   } else {
-    S.cleanBackup = { inds: Object.fromEntries(S.inds.map(i => [i.id, i.on])), smc: S.smc.on, lv: { ...S.lv }, sig: S.sig.on, vol: S.vol };
-    S.inds.forEach(i => { i.on = false; }); S.smc.on = false; S.lv = { sr: false, day: false }; S.sig.on = false; S.vol = false;
+    S.cleanBackup = { inds: Object.fromEntries(S.inds.map(i => [i.id, i.on])), smc: S.smc.on, lv: { ...S.lv }, sig: S.sig.on, vol: S.vol, vp: S.vp };
+    S.inds.forEach(i => { i.on = false; }); S.smc.on = false; S.lv = { sr: false, day: false, asia: false }; S.sig.on = false; S.vol = false; S.vp = false;
     toast('Clean chart', 'Ab Indicators se jo chahiye add karo (e.g. EMA 5). Clean dobara dabao to restore.');
   }
   save(); applyAll();
@@ -868,6 +907,7 @@ function renderSide() {
   if (dayLv && S.lv.day) [['PDH', dayLv.pdh], ['PDL', dayLv.pdl], ['PWH', dayLv.pwh], ['PWL', dayLv.pwl], ['Day open', dayLv.dop]].forEach(([k, p]) => p && lv.push({ k, p, n: '' }));
   const px = bars[bars.length - 1]?.close || 1;
   lv.sort((x, y) => y.p - x.p);
+  if (!ADMIN) { renderSideUser(lv, px); return; }
   $('#side').innerHTML = `<div class="card" id="mk"></div><div class="card" id="ana"></div>
   <div class="card"><h3><span>Auto signal · ${S.tf}</span><span class="tg${S.sig.on ? ' on' : ''}" data-s="sig" role="switch" aria-checked="${S.sig.on}" tabindex="0"></span></h3>${sigCard}</div>
   <div class="card"><h3><span>Backtest on loaded chart</span><span>${bars.length} bars</span></h3><div class="stats num">
@@ -884,6 +924,29 @@ function renderSide() {
   <p class="note">Signals algorithm se bante hain (trend + SMC + momentum). Ye financial advice nahi hai — apna risk khud manage karo.</p>`;
   renderMarket(); updateLive(); renderAnalysis();
 }
+function renderSideUser(lv, px) {
+  const a = eng.active, last = eng.sigs[eng.sigs.length - 1], s = a || last, st = eng.stats, done = eng.sigs.filter(x => x.exitIdx != null);
+  const ft = done.length ? done.filter(x => x.hit1 || x.R > 0).length / done.length : null;
+  let card;
+  if (!S.sig.on) card = '<div class="empty">Setup scanner off hai. Upar toggle karo.</div>';
+  else if (!s) card = '<div class="empty">Abhi koi confluence setup nahi bana. Scanner har candle close pe check karta hai.</div>';
+  else { const L = s.dir > 0, mx = 6; card = `<div style="display:flex;justify-content:space-between;align-items:center"><span class="sig-dir ${L ? 'long' : 'short'}">${L ? '▲ Bullish' : '▼ Bearish'} confluence</span><span class="note">${ago(s.idx)}</span></div>
+    <div class="conf">${Array.from({ length: mx }, (_, k) => `<i class="${k < s.score ? 'on ' + (L ? 'l' : 's') : ''}"></i>`).join('')}<b>${s.score}/${mx}</b></div>
+    <div class="kv num"><span>Formed at</span><b>${fmt(s.entry)}</b><span>Structure invalidation</span><b>${fmt(s.sl0 ?? s.sl)}</b><span>Volatility (ATR)</span><b>${fmt(s.risk / 1.2)}</b></div>
+    <div class="sub" style="margin:8px 0 4px">Kya match hua</div><ul class="reasons">${s.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>`; }
+  $('#side').innerHTML = `<div class="card" id="mk"></div><div class="card" id="ana"></div>
+  <div class="card"><h3><span>Confluence scanner · ${S.tf}</span><span class="tg${S.sig.on ? ' on' : ''}" data-s="sig" role="switch" aria-checked="${S.sig.on}" tabindex="0"></span></h3>${card}
+   <div class="sub" style="margin:10px 0 6px">Scanner sensitivity</div><div class="seg">${[[2, 'More setups'], [3, 'Balanced'], [4, 'Only strong']].map(([v, n]) => `<button data-sens="${v}" class="${S.sig.sens === v ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+  <div class="card"><h3><span>Setup history · this chart</span><span>${bars.length} bars</span></h3><div class="stats num">
+   <div class="stat"><span>Setups formed</span><b>${eng.sigs.length}</b></div><div class="stat"><span>Follow-through</span><b>${ft == null ? '—' : (ft * 100).toFixed(0) + '%'}</b></div></div>
+   <p class="note" style="margin:8px 0 0">Follow-through = setup ke baad price ne invalidation todne se pehle ${S.sig.rr1}× ATR move kiya. Ye pichla data hai, future ki guarantee nahi.</p></div>
+  <div class="card"><h3><span>Key levels</span><span class="tg${S.lv.sr ? ' on' : ''}" data-s="sr" role="switch" tabindex="0"></span></h3>${lv.length ? lv.map(l => `<div class="lvl num"><span><b style="color:${l.k[0] === 'R' ? 'var(--bear)' : l.k[0] === 'S' ? 'var(--bull)' : 'var(--blue)'}">${l.k}</b> <em>${l.n}</em></span><span>${fmt(l.p)} <em>${((l.p / px - 1) * 100).toFixed(2)}%</em></span></div>`).join('') : '<div class="empty">Levels off</div>'}</div>
+  <div class="card"><h3><span>Recent setups</span></h3><div class="hist num">${eng.sigs.slice(-12).reverse().map(x => `<div><span class="tag ${x.dir > 0 ? 'l' : 's'}">${x.dir > 0 ? 'Bull' : 'Bear'} ${x.score}</span><span>${fmt(x.entry)} <span class="note">${ago(x.idx)}</span></span><b class="${x.exitIdx == null ? '' : x.hit1 || x.R > 0 ? 'up' : 'dn'}">${x.exitIdx == null ? 'Live' : x.hit1 || x.R > 0 ? 'Followed' : 'Failed'}</b></div>`).join('') || '<span class="empty">None yet</span>'}</div></div>
+  <div class="card"><h3><span>Tools</span></h3><div class="grid-add"><button class="chip gold" data-tool2="risk">Position size</button><button class="chip gold" data-tool2="journal">Trade journal</button></div></div>
+  <p class="note">ChartX ek analysis tool hai — trade ka faisla aapka hai. Ye financial advice nahi hai.</p>`;
+  renderMarket(); renderAnalysis();
+}
+$('#side').addEventListener('click', e => { const t = e.target.closest('[data-tool2]'); if (t) { closeSheets(); t.dataset.tool2 === 'risk' ? openRisk() : openJournal(); } });
 $('#side').addEventListener('click', e => {
   const t = e.target.closest('[data-s]'), sn = e.target.closest('[data-sens]');
   if (sn) { S.sig.sens = +sn.dataset.sens; save(); runAll(false); requestDraw(); return; }
@@ -940,11 +1003,13 @@ function openSmc() {
     `<div class="sw-row"><span>Swing length<small>Bade number = bade swings</small></span><input type="number" min="2" max="30" id="slen" value="${S.smc.len}"></div>
     <div class="sub">Auto levels</div>
     <div class="sw-row"><span>Support / resistance zones<small>Pivot clusters se auto draw</small></span><span class="tg${S.lv.sr ? ' on' : ''}" data-l="sr" role="switch" tabindex="0"></span></div>
-    <div class="sw-row"><span>Daily / weekly levels<small>PDH · PDL · PWH · PWL · Day open</small></span><span class="tg${S.lv.day ? ' on' : ''}" data-l="day" role="switch" tabindex="0"></span></div>`;
+    <div class="sw-row"><span>Daily / weekly levels<small>PDH · PDL · PWH · PWL · Day open</small></span><span class="tg${S.lv.day ? ' on' : ''}" data-l="day" role="switch" tabindex="0"></span></div>
+    <div class="sw-row"><span>Asia high / low<small>Liquidity pools (intraday)</small></span><span class="tg${S.lv.asia ? ' on' : ''}" data-l="asia" role="switch" tabindex="0"></span></div>
+    <div class="sw-row"><span>Volume profile<small>Visible range · POC · value area</small></span><span class="tg${S.vp ? ' on' : ''}" data-l="vp" role="switch" tabindex="0"></span></div>`;
   openSheet('SMC & levels', html, el => {
     el.addEventListener('click', e => {
       const t = e.target.closest('.tg'); if (!t) return;
-      if (t.dataset.k) S.smc[t.dataset.k] = !S.smc[t.dataset.k]; else S.lv[t.dataset.l] = !S.lv[t.dataset.l];
+      if (t.dataset.k) S.smc[t.dataset.k] = !S.smc[t.dataset.k]; else if (t.dataset.l === 'vp') S.vp = !S.vp; else S.lv[t.dataset.l] = !S.lv[t.dataset.l];
       t.classList.toggle('on'); S.cleanBackup = null; save(); runAll(false); renderHbtns(); requestDraw();
     });
     el.querySelector('#slen').addEventListener('change', e => { S.smc.len = Math.max(2, Math.min(30, Math.round(+e.target.value) || 5)); save(); runAll(false); requestDraw(); });
@@ -956,7 +1021,9 @@ function openCtype() {
   });
 }
 function openMore() {
-  const html = `<div class="sub">Chart type</div><div class="grid-add">${CTYPES.map(([k, n]) => `<button class="chip${S.ctype === k ? ' gold' : ''}" data-ct="${k}">${n}</button>`).join('')}</div>
+  const html = `<div class="sub">Trading tools</div><div class="grid-add"><button class="chip gold" data-m="risk">Position size calculator</button><button class="chip gold" data-m="journal">Trade journal</button></div>
+   <div class="sw-row"><span>Volume profile<small>POC · value area</small></span><span class="tg${S.vp ? ' on' : ''}" data-m="vp" role="switch" tabindex="0"></span></div>
+   <div class="sub">Chart type</div><div class="grid-add">${CTYPES.map(([k, n]) => `<button class="chip${S.ctype === k ? ' gold' : ''}" data-ct="${k}">${n}</button>`).join('')}</div>
    <div class="sw-row"><span>Clean chart<small>Sab hata do, phir sirf apna indicator lagao</small></span><span class="tg${S.cleanBackup ? ' on' : ''}" data-m="clean" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Volume</span><span class="tg${S.vol ? ' on' : ''}" data-m="vol" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Fullscreen</span><button class="btn ghost" data-m="full">Open</button></div>
@@ -966,9 +1033,82 @@ function openMore() {
       const b = e.target.closest('[data-ct],[data-m]'); if (!b) return;
       if (b.dataset.ct) { S.ctype = b.dataset.ct; save(); makeMain(); main.setData(mainData()); volS.setData(bars.map(volPt)); buildInds(); runAll(false); requestDraw(); closeSheets(); return; }
       const m = b.dataset.m;
+      if (m === 'risk') { openRisk(); return; }
+      if (m === 'journal') { openJournal(); return; }
+      if (m === 'vp') { S.vp = !S.vp; save(); b.classList.toggle('on'); requestDraw(); }
       if (m === 'clean') { toggleClean(); closeSheets(); }
       if (m === 'vol') { S.vol = !S.vol; S.cleanBackup = null; save(); volS.applyOptions({ visible: S.vol }); b.classList.toggle('on'); }
       if (m === 'full') { document.documentElement.requestFullscreen?.().catch(() => { }); closeSheets(); }
+    });
+  });
+}
+/* ---------- position size + journal ---------- */
+function openRisk(pre) {
+  const r = S.risk || (S.risk = { bal: 1000, pct: 1 }), px = bars[bars.length - 1]?.close || 0, A = eng.atr?.[bars.length - 2] || px * 0.003;
+  const v = pre || { entry: px, stop: px - 1.5 * A, target: px + 3 * A }, d = dp();
+  const html = `<div class="seg">${Object.keys(SYMS).map(k => `<button data-rs="${k}" class="${k === S.sym ? 'on' : ''}">${SYMS[k].label}</button>`).join('')}</div>
+   <div class="ps rk"><label>Account balance ($)<input type="number" id="rbal" value="${r.bal}"></label><label>Risk per trade (%)<input type="number" step="0.1" id="rpct" value="${r.pct}"></label>
+   <label>Entry<input type="number" step="any" id="ren" value="${v.entry.toFixed(d)}"></label><label>Stop<input type="number" step="any" id="rsl" value="${v.stop.toFixed(d)}"></label><label>Target (optional)<input type="number" step="any" id="rtp" value="${v.target ? v.target.toFixed(d) : ''}"></label></div>
+   <div class="card" id="rout" style="margin-top:10px"></div>
+   <p class="note">Gold: 1 lot = 100 oz (standard XAUUSD). BTC: size coins mein. Apne broker ka contract size check kar lena.</p>`;
+  openSheet('Position size', html, el => {
+    let sym = S.sym;
+    const calc = () => {
+      const q = id => +el.querySelector(id).value, bal = q('#rbal'), pct = q('#rpct'), en = q('#ren'), sl = q('#rsl'), tp = q('#rtp');
+      S.risk = { bal, pct }; save();
+      const dist = Math.abs(en - sl), riskAmt = bal * pct / 100, o = el.querySelector('#rout');
+      if (!(dist > 0) || !(riskAmt > 0)) { o.innerHTML = '<div class="empty">Entry aur stop alag hone chahiye.</div>'; return; }
+      const units = riskAmt / dist, rr = tp ? Math.abs(tp - en) / dist : null, isG = sym === 'XAU';
+      o.innerHTML = `<div class="kv num"><span>Risk amount</span><b class="dn">$${riskAmt.toFixed(2)}</b><span>Stop distance</span><b>${fmt(dist, SYMS[sym].dp)}</b>
+       <span>Position size</span><b class="up">${isG ? (units / 100).toFixed(2) + ' lots' : units.toFixed(4) + ' BTC'}</b><span>${isG ? 'Ounces' : 'Notional'}</span><b>${isG ? units.toFixed(1) + ' oz' : '$' + (units * en).toFixed(0)}</b>
+       ${rr != null ? `<span>Reward : risk</span><b class="${rr >= 2 ? 'up' : ''}">${rr.toFixed(2)} R</b><span>Potential reward</span><b class="up">$${(riskAmt * rr).toFixed(2)}</b>` : ''}</div>`;
+    };
+    el.addEventListener('input', calc);
+    el.addEventListener('click', e => { const b = e.target.closest('[data-rs]'); if (!b) return; sym = b.dataset.rs; el.querySelectorAll('[data-rs]').forEach(x => x.classList.toggle('on', x === b)); calc(); });
+    calc();
+  });
+}
+let journal = store.get('journal', []);
+const SETUPS = ['Sweep → CHoCH', 'EMA 5 continuation', 'OB retest', 'FVG fill', 'Breakout / BOS', 'Range S/R', 'Other'];
+function jR(j) { const risk = Math.abs(j.entry - j.sl); return risk ? (j.exit - j.entry) * (j.dir > 0 ? 1 : -1) / risk : 0; }
+function openJournal() {
+  const px = bars[bars.length - 1]?.close || 0;
+  const html = `<div id="jstats"></div>
+   <div class="sub">Add trade</div><div class="irow">
+    <div class="seg"><button data-jd="1" class="on">Long</button><button data-jd="-1">Short</button></div>
+    <div class="seg">${Object.keys(SYMS).map(k => `<button data-js="${k}" class="${k === S.sym ? 'on' : ''}">${SYMS[k].label}</button>`).join('')}</div>
+    <div class="ps rk"><label>Entry<input type="number" step="any" id="jen" value="${px.toFixed(dp())}"></label><label>Stop<input type="number" step="any" id="jsl"></label><label>Exit<input type="number" step="any" id="jex"></label>
+    <label>Setup<select class="sel" id="jset">${SETUPS.map(x => `<option>${x}</option>`).join('')}</select></label></div>
+    <input type="text" id="jnote" maxlength="140" placeholder="Note (kyun liya, kya seekha)">
+    <button class="btn" id="jadd">Save trade</button></div>
+   <div class="sub">Trades</div><div class="hist num" id="jlist"></div>
+   <button class="btn ghost" id="jcsv" style="margin-top:10px">Export CSV</button>`;
+  openSheet('Trade journal', html, el => {
+    let dir = 1, sym = S.sym;
+    const render = () => {
+      const n = journal.length, Rs = journal.map(jR), w = Rs.filter(r => r > 0).length, net = Rs.reduce((a, b) => a + b, 0);
+      const by = {}; journal.forEach((j, k) => { const o = by[j.setup] || (by[j.setup] = { n: 0, r: 0, w: 0 }); o.n++; o.r += Rs[k]; if (Rs[k] > 0) o.w++; });
+      const best = Object.entries(by).sort((a, b) => b[1].r - a[1].r);
+      el.querySelector('#jstats').innerHTML = `<div class="stats num"><div class="stat"><span>Trades</span><b>${n}</b></div><div class="stat"><span>Win rate</span><b>${n ? (w / n * 100).toFixed(0) + '%' : '—'}</b></div>
+        <div class="stat"><span>Net</span><b class="${net >= 0 ? 'up' : 'dn'}">${n ? (net >= 0 ? '+' : '') + net.toFixed(2) + 'R' : '—'}</b></div><div class="stat"><span>Avg / trade</span><b>${n ? (net / n).toFixed(2) + 'R' : '—'}</b></div></div>
+        ${best.length ? `<div class="sub">By setup</div><div class="hist num">${best.map(([k, o]) => `<div><span>${esc(k)}</span><span class="note">${o.n} trades · ${(o.w / o.n * 100).toFixed(0)}% win</span><b class="${o.r >= 0 ? 'up' : 'dn'}">${o.r >= 0 ? '+' : ''}${o.r.toFixed(2)}R</b></div>`).join('')}</div>` : ''}`;
+      el.querySelector('#jlist').innerHTML = journal.slice().reverse().map(j => { const r = jR(j); return `<div data-jid="${j.id}"><span class="tag ${j.dir > 0 ? 'l' : 's'}">${SYMS[j.sym].label} ${j.dir > 0 ? 'L' : 'S'}</span><span>${esc(j.setup)}<br><span class="note">${new Date(j.t).toLocaleDateString([], { day: '2-digit', month: 'short' })} · ${fmt(j.entry, SYMS[j.sym].dp)} → ${fmt(j.exit, SYMS[j.sym].dp)}${j.note ? ' · ' + esc(j.note) : ''}</span></span><span style="display:flex;gap:6px;align-items:center"><b class="${r >= 0 ? 'up' : 'dn'}">${r >= 0 ? '+' : ''}${r.toFixed(2)}R</b><button class="del" data-jdel aria-label="Delete trade">${IC.trash}</button></span></div>`; }).join('') || '<span class="empty">Abhi koi trade nahi. Upar se add karo.</span>';
+    };
+    render();
+    el.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.jd) { dir = +b.dataset.jd; el.querySelectorAll('[data-jd]').forEach(x => x.classList.toggle('on', x === b)); }
+      if (b.dataset.js) { sym = b.dataset.js; el.querySelectorAll('[data-js]').forEach(x => x.classList.toggle('on', x === b)); }
+      if (b.id === 'jadd') {
+        const q = id => +el.querySelector(id).value, j = { id: uid(), t: Date.now(), sym, dir, entry: q('#jen'), sl: q('#jsl'), exit: q('#jex'), setup: el.querySelector('#jset').value, note: el.querySelector('#jnote').value.trim() };
+        if (!(j.entry > 0 && j.sl > 0 && j.exit > 0) || j.entry === j.sl) { toast('Entry, stop aur exit teeno bharo', ''); return; }
+        journal.push(j); store.set('journal', journal); el.querySelector('#jnote').value = ''; el.querySelector('#jex').value = ''; render(); toast('Trade saved', `${j.setup} · ${jR(j).toFixed(2)}R`);
+      }
+      if (b.dataset.jdel !== undefined) { const id = b.closest('[data-jid]').dataset.jid; journal = journal.filter(x => x.id !== id); store.set('journal', journal); render(); }
+      if (b.id === 'jcsv') {
+        const rows = [['date', 'symbol', 'side', 'entry', 'stop', 'exit', 'R', 'setup', 'note'], ...journal.map(j => [new Date(j.t).toISOString(), j.sym, j.dir > 0 ? 'long' : 'short', j.entry, j.sl, j.exit, jR(j).toFixed(2), j.setup, j.note])];
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(c => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n')], { type: 'text/csv' })); a.download = 'chartx-journal.csv'; a.click();
+      }
     });
   });
 }
@@ -991,7 +1131,7 @@ const PRESETS = [
   ['Price × EMA 5', '1h', [{ t: 'ema_cross', p: { len: 5 } }]],
   ['EMA 5 touch continuation', '15m', [{ t: 'ema_pullback', p: { len: 5 } }]],
   ['Sweep → CHoCH · London/NY', '15m', [{ t: 'sweep_choch', p: {} }, { t: 'session', p: { s: 'london_ny' } }]],
-  ['A+ signal', '15m', [{ t: 'signal', p: { grade: 'A+' } }]],
+  [ADMIN ? 'A+ signal' : 'High-confluence setup', '15m', [{ t: 'signal', p: { grade: 'A+' } }]],
   ['CHoCH', '15m', [{ t: 'structure', p: { type: 'CHoCH' } }]],
   ['BOS', '1h', [{ t: 'structure', p: { type: 'BOS' } }]],
   ['Liquidity sweep', '15m', [{ t: 'sweep', p: {} }]],

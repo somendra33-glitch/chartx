@@ -242,11 +242,12 @@ const COND = {
     if (okDir(p, 1) && pc <= hi && cc > hi) return { dir: 1, msg: `Closed above PDH ${f2(hi)}` };
     if (okDir(p, -1) && pc >= lo && cc < lo) return { dir: -1, msg: `Closed below PDL ${f2(lo)}` };
     return false; } },
-  signal: { n: 'ChartX signal', p: { grade: 'A+', dir: 'both' }, f(c, i, p) {
+  signal: { n: (typeof window !== 'undefined' && window.CX_ROLE === 'admin') ? 'ChartX signal' : 'High-confluence setup', p: { grade: 'A+', dir: 'both' }, f(c, i, p) {
     const e = c.g('eng', () => runEngine(c.b.slice(0, i + 1), { sens: 2, rr1: 1.5, rr2: 3, len: c.len, allClosed: true, noBlock: true }));
     const s = e.sigs.find(x => x.idx === i); if (!s || !okDir(p, s.dir)) return false;
     const rank = { 'A+': 4, A: 3, B: 2, C: 1 }; if (rank[s.grade] < rank[p.grade]) return false;
-    return { dir: s.dir, msg: `${s.grade} ${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp2)}` }; } },
+    if (typeof window !== 'undefined' && window.CX_ROLE === 'admin') return { dir: s.dir, msg: `${s.grade} ${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp2)}` };
+    return { dir: s.dir, msg: `${s.dir > 0 ? 'Bullish' : 'Bearish'} confluence ${s.score} · ${s.reasons.slice(0, 3).join(', ')}` }; } },
   trend: { n: 'Filter: trend', filter: true, p: { dir: 'up' }, f(c, i, p) { const C = c.C(), a = c.E(50), b = c.E(200); if (b[i] == null) return false; const d = C[i] > b[i] && a[i] > b[i] ? 1 : C[i] < b[i] && a[i] < b[i] ? -1 : 0; return d && okDir(p, d) ? { dir: d, msg: `Trend ${d > 0 ? 'up' : 'down'} (EMA 50/200)` } : false; } },
   pd: { n: 'Filter: premium / discount', filter: true, p: { zone: 'discount' }, f(c, i, p) { const r = c.smc().range; if (!r) return false; const pct = (c.b[i].close - r.lo) / ((r.hi - r.lo) || 1); const ok = p.zone === 'discount' ? pct < 0.5 : pct > 0.5; return ok ? { dir: 0, msg: `In ${p.zone} (${(pct * 100).toFixed(0)}% of range)` } : false; } },
   session: { n: 'Filter: session', filter: true, p: { s: 'london_ny' }, f(c, i, p) { const h = ((((c.b[i].time - c.tz) % 86400) + 86400) % 86400) / 3600; const L = h >= 7 && h < 16, N = h >= 13 && h < 22, A = h < 8; const ok = p.s === 'london_ny' ? (L || N) : p.s === 'london' ? L : p.s === 'ny' ? N : A; return ok ? { dir: 0, msg: '' } : false; } },
@@ -257,5 +258,19 @@ function evalAlert(c, i, conds) {
   return { dir, msg: parts.join(' · ') };
 }
 
-window.CX = { COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL, analyze };
+function vprofile(b, i0, i1, rows) {
+  let hi = -Infinity, lo = Infinity;
+  for (let i = i0; i <= i1; i++) { if (b[i].high > hi) hi = b[i].high; if (b[i].low < lo) lo = b[i].low; }
+  if (!(hi > lo)) return null;
+  const step = (hi - lo) / rows, bins = Array.from({ length: rows }, (_, k) => ({ lo: lo + k * step, hi: lo + (k + 1) * step, v: 0, up: 0 }));
+  for (let i = i0; i <= i1; i++) {
+    const x = b[i], r0 = Math.min(rows - 1, Math.floor((x.low - lo) / step)), r1 = Math.min(rows - 1, Math.floor((x.high - lo) / step)), sh = (x.volume || 0) / (r1 - r0 + 1), up = x.close >= x.open;
+    for (let r = r0; r <= r1; r++) { bins[r].v += sh; if (up) bins[r].up += sh; }
+  }
+  let poc = 0, tot = 0; bins.forEach((x, k) => { tot += x.v; if (x.v > bins[poc].v) poc = k; });
+  let a = poc, z = poc, acc = bins[poc].v;
+  while (acc < tot * 0.7 && (a > 0 || z < rows - 1)) { const dn = a > 0 ? bins[a - 1].v : -1, upv = z < rows - 1 ? bins[z + 1].v : -1; if (upv >= dn) acc += bins[++z].v; else acc += bins[--a].v; }
+  return { bins, poc, max: bins[poc].v, vah: bins[z].hi, val: bins[a].lo, pocPx: (bins[poc].lo + bins[poc].hi) / 2 };
+}
+window.CX = { vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL, analyze };
 })();

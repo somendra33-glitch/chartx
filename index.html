@@ -124,6 +124,8 @@ button{background:none;border:0;cursor:pointer;padding:0}
 .grade{font-size:11px;font-weight:700;padding:3px 7px;border-radius:6px;background:var(--p3);color:var(--mut);vertical-align:2px}.grade.gAp{background:#f3ba2f;color:#16120a}.grade.gA{background:#3a3220;color:var(--gold)}
 .sel{height:34px;background:var(--bg);border:1px solid var(--bd);border-radius:7px;padding:0 6px;font-size:14px;flex:1;max-width:100%}
 .irow .ps label{flex-wrap:wrap}
+.conf{display:flex;gap:4px;align-items:center;margin:10px 0 4px}.conf i{flex:1;height:6px;border-radius:3px;background:var(--p3)}.conf i.on.l{background:var(--bull)}.conf i.on.s{background:var(--bear)}.conf b{font-size:12px;margin-left:6px}
+.ps.rk{display:grid;grid-template-columns:1fr 1fr;gap:8px}.ps.rk label{display:grid;gap:4px;font-size:12px;color:var(--mut)}.ps.rk input,.ps.rk select{width:100%}
 .note{font-size:11px;color:var(--mut);line-height:1.5}
 .empty{color:var(--mut);font-size:12.5px}
 /* sheets */
@@ -230,6 +232,7 @@ input:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-o
 <div id="sheet" class="sheet" role="dialog" aria-modal="true"><div class="sh-h"><span id="shT"></span><button class="x" id="shX" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div class="sh-b" id="shB"></div></div>
 <div id="toasts"></div>
 <script src="https://unpkg.com/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="role.js"></script>
 <script src="core.js"></script>
 <script src="app.js"></script>
 </body>

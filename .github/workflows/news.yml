@@ -1,0 +1,24 @@
+# Refreshes news.json (economic calendar) every 2 hours so the website can read it without CORS issues.
+name: Update news calendar
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  news:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch calendar
+        run: |
+          curl -sf -m 30 -A "ChartX" https://nfs.faireconomy.media/ff_calendar_thisweek.json -o news.new
+          python3 -c "import json;d=json.load(open('news.new'));assert isinstance(d,list) and d"
+          mv news.new news.json
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add news.json
+          git diff --cached --quiet || (git commit -m "Update news calendar" && git push)

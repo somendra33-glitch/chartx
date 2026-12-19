@@ -31,11 +31,13 @@ const DEF = {
   smc: { on: true, struct: true, swings: false, ob: true, fvg: true, liq: true, pd: false, sess: true, len: 5 },
   lv: { sr: true, day: true, asia: true }, vp: false,
   sig: { on: true, sens: 3, rr1: 1.5, rr2: 3, sound: true, notify: false },
+  cost: { xau: 0.3, btc: 0.06 }, news: { on: true, chart: true, alert: true, before: 15, med: false }, fwdKeys: ['XAU|15m', 'BTC|15m'],
   nextId: 10, cleanBackup: null,
 };
 const saved = store.get('set', {});
 const S = Object.assign({}, DEF, saved);
 S.smc = { ...DEF.smc, ...(saved.smc || {}) }; S.lv = { ...DEF.lv, ...(saved.lv || {}) }; S.sig = { ...DEF.sig, ...(saved.sig || {}) };
+S.cost = { ...DEF.cost, ...(saved.cost || {}) }; S.news = { ...DEF.news, ...(saved.news || {}) };
 S.inds = (S.inds || []).filter(i => CX.IND[i.t]);
 const save = () => store.set('set', { ...S, inds: S.inds.map(({ _s, _out, ...r }) => r) });
 
@@ -134,7 +136,8 @@ const indThrottle = () => { if (indT) return; indT = setTimeout(() => { indT = 0
 
 /* ---------- engine / levels ---------- */
 function runAll(notify) {
-  eng = CX.runEngine(bars, { ...S.sig, len: S.smc.len });
+  eng = CX.runEngine(bars, { ...S.sig, len: S.smc.len, ...costCfg(S.sym) });
+  newsTag(); recordFwd();
   levels = S.lv.sr && eng.atr ? CX.srLevels(bars.slice(0, -1), eng.atr) : [];
   cur = CX.analyze(bars, S.smc.len); if (MTF_TFS.includes(S.tf) && mtfSym === S.sym) mtf[S.tf] = cur;
   setMarkers(); setPriceLines(); renderSide();
@@ -383,6 +386,7 @@ function draw() {
   if (ADMIN && S.sig.on && eng.active) drawTrade(eng.active);
   if (S.lv.asia && tfs() <= 3600) drawAsia();
   if (S.vp) drawVP();
+  drawNews();
   if (!S.hideDraw) for (const d of drawings) drawShape(d, d.id === selId);
   if (temp) drawShape(temp, true);
   if (measure) drawMeasure();
@@ -741,7 +745,7 @@ const IC = {
   sig: I('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'), clean: I('<path d="M4 20h16M7 16l9-12 4 3-9 12H7z"/>'), full: I('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   side: I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>'), draw: I('<path d="M4 20l4-1L19 8l-3-3L5 16z"/><path d="M14 7l3 3"/>'),
   more: I('<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>'), gear: I('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.6 1.6 0 00-2.7 1.1V21a2 2 0 01-4 0v-.1A1.6 1.6 0 009 19.4a1.6 1.6 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.6 1.6 0 00-1.1-2.7H3a2 2 0 010-4h.1A1.6 1.6 0 004.6 9a1.6 1.6 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1A1.6 1.6 0 009 4.6 1.6 1.6 0 0010 3.1V3a2 2 0 014 0v.1a1.6 1.6 0 001 1.5 1.6 1.6 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.6 1.6 0 00-.3 1.8V9a1.6 1.6 0 001.5 1H21a2 2 0 010 4h-.1a1.6 1.6 0 00-1.5 1z"/>'),
-  x: I('<path d="M6 6l12 12M18 6L6 18"/>'), candle: I('<path d="M8 3v3M8 16v5M16 6v3M16 18v3"/><rect x="5.5" y="6" width="5" height="10" rx="1"/><rect x="13.5" y="9" width="5" height="9" rx="1" fill="currentColor" fill-opacity=".25"/>'),
+  x: I('<path d="M6 6l12 12M18 6L6 18"/>'), news: I('<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7 14h4M7 17h7"/>'), lab: I('<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 001.3 2h13.4A1.5 1.5 0 0020 19l-6-10V3"/><path d="M7 15h10"/>'), candle: I('<path d="M8 3v3M8 16v5M16 6v3M16 18v3"/><rect x="5.5" y="6" width="5" height="10" rx="1"/><rect x="13.5" y="9" width="5" height="9" rx="1" fill="currentColor" fill-opacity=".25"/>'),
 };
 const TOOLS = [['cursor', 'Cursor'], ['trend', 'Trend line'], ['ray', 'Ray'], ['ext', 'Extended line'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fib retracement'], ['long', 'Long position'], ['short', 'Short position'], ['text', 'Text'], ['brush', 'Brush'], ['measure', 'Measure'], ['alert', 'Price alert']];
 
@@ -801,7 +805,7 @@ const CTYPES = [['candle', 'Candles'], ['hollow', 'Hollow'], ['ha', 'Heikin Ashi
 function renderHbtns() {
   $('#hbtns').innerHTML = `<button class="hb" data-h="ctype" title="Chart type">${IC.candle}<span class="t">${CTYPES.find(c => c[0] === S.ctype)[1]}</span></button>` +
     `<button class="hb" data-h="ind">${IC.ind}<span class="t">Indicators</span></button><button class="hb${S.smc.on ? ' on' : ''}" data-h="smc">${IC.smc}<span class="t">SMC</span></button>` +
-    `<button class="hb" data-h="alerts" title="Alerts">${IC.alert}<span class="t">Alerts</span></button><button class="hb${S.cleanBackup ? ' on' : ''}" data-h="clean" title="Clean chart">${IC.clean}<span class="t">Clean</span></button>` +
+    `<button class="hb" data-h="alerts" title="Alerts">${IC.alert}<span class="t">Alerts</span></button><button class="hb" data-h="news" title="News calendar">${IC.news}<span class="t">News</span></button>${ADMIN ? `<button class="hb" data-h="lab" title="Strategy lab">${IC.lab}<span class="t">Lab</span></button>` : ''}<button class="hb${S.cleanBackup ? ' on' : ''}" data-h="clean" title="Clean chart">${IC.clean}<span class="t">Clean</span></button>` +
     `<button class="hb" data-h="full" title="Fullscreen" aria-label="Fullscreen">${IC.full}</button><button class="hb" data-h="more" title="Tools">${IC.more}<span class="t">Tools</span></button><button class="hb${S.side ? ' on' : ''}" data-h="side" title="${ADMIN ? 'Signals' : 'Analysis'} panel" aria-label="${ADMIN ? 'Signals' : 'Analysis'} panel">${IC.side}</button>`;
   $('#bnav').innerHTML = [['draw', 'Draw', IC.draw], ['ind', 'Indicators', IC.ind], ['smc', 'SMC', IC.smc], ['alerts', 'Alerts', IC.alert], ['sig', ADMIN ? 'Signals' : 'Analysis', IC.sig], ['more', 'More', IC.more]]
     .map(([k, n, ic]) => `<button data-h="${k}" class="${(k === 'draw' && $('#drawbar').classList.contains('show')) || (k === 'smc' && S.smc.on) ? 'on' : ''}">${ic}${n}</button>`).join('');
@@ -812,6 +816,8 @@ document.addEventListener('click', e => {
   if (h === 'ind') openInd();
   else if (h === 'smc') openSmc();
   else if (h === 'ctype') openCtype();
+  else if (h === 'news') openNews();
+  else if (h === 'lab') openLab();
   else if (h === 'clean') toggleClean();
   else if (h === 'full') { const d = document; if (!d.fullscreenElement) d.documentElement.requestFullscreen?.().catch(() => { }); else d.exitFullscreen?.(); }
   else if (h === 'side') { S.side = !S.side; save(); $('#main').classList.toggle('noside', !S.side); }
@@ -910,10 +916,12 @@ function renderSide() {
   if (!ADMIN) { renderSideUser(lv, px); return; }
   $('#side').innerHTML = `<div class="card" id="mk"></div><div class="card" id="ana"></div>
   <div class="card"><h3><span>Auto signal · ${S.tf}</span><span class="tg${S.sig.on ? ' on' : ''}" data-s="sig" role="switch" aria-checked="${S.sig.on}" tabindex="0"></span></h3>${sigCard}</div>
-  <div class="card"><h3><span>Backtest on loaded chart</span><span>${bars.length} bars</span></h3><div class="stats num">
+  <div class="card"><h3><span>Backtest · loaded chart (after cost)</span><span>${bars.length} bars</span></h3><div class="stats num">
    <div class="stat"><span>Trades</span><b>${st ? st.n : '—'}</b></div><div class="stat"><span>Win rate</span><b class="${st && st.win >= .5 ? 'up' : ''}">${st && st.n ? (st.win * 100).toFixed(0) + '%' : '—'}</b></div>
-   <div class="stat"><span>Net result</span><b class="${st && st.net >= 0 ? 'up' : 'dn'}">${st && st.n ? (st.net >= 0 ? '+' : '') + st.net.toFixed(1) + 'R' : '—'}</b></div><div class="stat"><span>Profit factor</span><b>${st && st.n ? pf : '—'}</b></div></div>
-   <p class="note" style="margin:8px 0 0">TP1 pe aadha book, SL entry pe shift. Win = TP1 hit.</p></div>
+   <div class="stat"><span>Net result</span><b class="${st && st.net >= 0 ? 'up' : 'dn'}">${st && st.n ? (st.net >= 0 ? '+' : '') + st.net.toFixed(1) + 'R' : '—'}</b></div><div class="stat"><span>Profit factor</span><b>${st && st.n ? pf : '—'}</b></div>
+   <div class="stat"><span>Full TP2 / BE / SL</span><b>${st ? st.tp2 + ' / ' + st.be + ' / ' + st.sl : '—'}</b></div><div class="stat"><span>Max drawdown</span><b class="dn">${st && st.n ? '-' + st.dd.toFixed(1) + 'R' : '—'}</b></div></div>
+   <p class="note" style="margin:8px 0">Sirf ${bars.length} candles = chhota sample, aur ye number har din badalta hai. TP1 pe aadha book + SL entry pe, isliye TP1→BE bhi "win" ginta hai. Asli sach lambi history aur live record mein hai:</p>
+   <button class="btn" data-tool2="lab" style="width:100%">Strategy Lab · lambi history + live record</button></div>
   <div class="card"><h3><span>Signal settings</span></h3>
    <div class="sub" style="margin:0 0 6px">Sensitivity</div><div class="seg">${[[2, 'Aggressive'], [3, 'Balanced'], [4, 'Strict']].map(([v, n]) => `<button data-sens="${v}" class="${S.sig.sens === v ? 'on' : ''}">${n}</button>`).join('')}</div>
    <div class="sw-row" style="margin-top:6px"><span>TP1 / TP2 (R)</span><span style="display:flex;gap:6px"><input type="number" step="0.5" min="0.5" id="rr1" value="${S.sig.rr1}"><input type="number" step="0.5" min="1" id="rr2" value="${S.sig.rr2}"></span></div>
@@ -942,11 +950,11 @@ function renderSideUser(lv, px) {
    <p class="note" style="margin:8px 0 0">Follow-through = setup ke baad price ne invalidation todne se pehle ${S.sig.rr1}× ATR move kiya. Ye pichla data hai, future ki guarantee nahi.</p></div>
   <div class="card"><h3><span>Key levels</span><span class="tg${S.lv.sr ? ' on' : ''}" data-s="sr" role="switch" tabindex="0"></span></h3>${lv.length ? lv.map(l => `<div class="lvl num"><span><b style="color:${l.k[0] === 'R' ? 'var(--bear)' : l.k[0] === 'S' ? 'var(--bull)' : 'var(--blue)'}">${l.k}</b> <em>${l.n}</em></span><span>${fmt(l.p)} <em>${((l.p / px - 1) * 100).toFixed(2)}%</em></span></div>`).join('') : '<div class="empty">Levels off</div>'}</div>
   <div class="card"><h3><span>Recent setups</span></h3><div class="hist num">${eng.sigs.slice(-12).reverse().map(x => `<div><span class="tag ${x.dir > 0 ? 'l' : 's'}">${x.dir > 0 ? 'Bull' : 'Bear'} ${x.score}</span><span>${fmt(x.entry)} <span class="note">${ago(x.idx)}</span></span><b class="${x.exitIdx == null ? '' : x.hit1 || x.R > 0 ? 'up' : 'dn'}">${x.exitIdx == null ? 'Live' : x.hit1 || x.R > 0 ? 'Followed' : 'Failed'}</b></div>`).join('') || '<span class="empty">None yet</span>'}</div></div>
-  <div class="card"><h3><span>Tools</span></h3><div class="grid-add"><button class="chip gold" data-tool2="risk">Position size</button><button class="chip gold" data-tool2="journal">Trade journal</button></div></div>
+  <div class="card"><h3><span>Tools</span></h3><div class="grid-add"><button class="chip gold" data-tool2="risk">Position size</button><button class="chip gold" data-tool2="journal">Trade journal</button><button class="chip gold" data-tool2="news">News calendar</button></div></div>
   <p class="note">ChartX ek analysis tool hai — trade ka faisla aapka hai. Ye financial advice nahi hai.</p>`;
   renderMarket(); renderAnalysis();
 }
-$('#side').addEventListener('click', e => { const t = e.target.closest('[data-tool2]'); if (t) { closeSheets(); t.dataset.tool2 === 'risk' ? openRisk() : openJournal(); } });
+$('#side').addEventListener('click', e => { const t = e.target.closest('[data-tool2]'); if (t) { closeSheets(); const k = t.dataset.tool2; k === 'risk' ? openRisk() : k === 'lab' ? openLab() : k === 'news' ? openNews() : openJournal(); } });
 $('#side').addEventListener('click', e => {
   const t = e.target.closest('[data-s]'), sn = e.target.closest('[data-sens]');
   if (sn) { S.sig.sens = +sn.dataset.sens; save(); runAll(false); requestDraw(); return; }
@@ -1021,14 +1029,14 @@ function openCtype() {
   });
 }
 function openMore() {
-  const html = `<div class="sub">Trading tools</div><div class="grid-add"><button class="chip gold" data-m="risk">Position size calculator</button><button class="chip gold" data-m="journal">Trade journal</button></div>
+  const html = `<div class="sub">Trading tools</div><div class="grid-add">${ADMIN ? '<button class="chip gold" data-m="lab">Strategy lab</button>' : ''}<button class="chip gold" data-m="news">News calendar</button><button class="chip gold" data-m="risk">Position size calculator</button><button class="chip gold" data-m="journal">Trade journal</button></div>
    <div class="sw-row"><span>Volume profile<small>POC · value area</small></span><span class="tg${S.vp ? ' on' : ''}" data-m="vp" role="switch" tabindex="0"></span></div>
    <div class="sub">Chart type</div><div class="grid-add">${CTYPES.map(([k, n]) => `<button class="chip${S.ctype === k ? ' gold' : ''}" data-ct="${k}">${n}</button>`).join('')}</div>
    <div class="sw-row"><span>Clean chart<small>Sab hata do, phir sirf apna indicator lagao</small></span><span class="tg${S.cleanBackup ? ' on' : ''}" data-m="clean" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Volume</span><span class="tg${S.vol ? ' on' : ''}" data-m="vol" role="switch" tabindex="0"></span></div>
    <div class="sw-row"><span>Fullscreen</span><button class="btn ghost" data-m="full">Open</button></div>
    <p class="note">Phone pe app ki tarah use karne ke liye: browser menu → “Add to Home screen” / “Install app”.</p>
-   ${NATIVE ? '' : ADMIN ? '<div class="sw-row"><span>Admin mode on<small>Buy / sell signals dikh rahe hain</small></span><button class="btn ghost" data-m="lock">Lock</button></div>' : '<button class="btn ghost" data-m="admin" style="opacity:.5;font-size:12px">Admin</button>'}`;
+   ${window.CX_ROLE_FIXED ? '' : ADMIN ? '<div class="sw-row"><span>Admin mode on<small>Buy / sell signals dikh rahe hain</small></span><button class="btn ghost" data-m="lock">Lock</button></div>' : '<button class="btn ghost" data-m="admin" style="opacity:.5;font-size:12px">Admin</button>'}`;
   openSheet('More', html, el => {
     el.addEventListener('click', e => {
       const b = e.target.closest('[data-ct],[data-m]'); if (!b) return;
@@ -1038,6 +1046,8 @@ function openMore() {
       if (m === 'lock') { localStorage.removeItem('cx.role'); location.reload(); return; }
       if (m === 'risk') { openRisk(); return; }
       if (m === 'journal') { openJournal(); return; }
+      if (m === 'lab') { openLab(); return; }
+      if (m === 'news') { openNews(); return; }
       if (m === 'vp') { S.vp = !S.vp; save(); b.classList.toggle('on'); requestDraw(); }
       if (m === 'clean') { toggleClean(); closeSheets(); }
       if (m === 'vol') { S.vol = !S.vol; S.cleanBackup = null; save(); volS.applyOptions({ visible: S.vol }); b.classList.toggle('on'); }
@@ -1165,14 +1175,15 @@ let alog = store.get('alog', []);
 const saveAlerts = () => { store.set('alerts', alerts); syncBg(); };
 const MP = NATIVE ? window.Capacitor?.Plugins?.Monitor : null;
 const bgOn = () => !!(MP && S.bg24);
-function syncBg() { if (MP) MP.sync({ enabled: !!S.bg24, cfg: JSON.stringify({ alerts, len: S.smc.len }) }).catch(() => { }); }
+function syncBg() { if (MP) MP.sync({ enabled: !!S.bg24, cfg: JSON.stringify({ alerts, len: S.smc.len, role: ADMIN ? 'admin' : 'user', news: S.news, sig: { sens: S.sig.sens, rr1: S.sig.rr1, rr2: S.sig.rr2 }, cost: S.cost, fwd: ADMIN && S.sig.on ? (S.fwdKeys || []) : [] }) }).catch(() => { }); }
 const logKey = l => [l.name, l.sym, l.tf, l.bt].join('|');
 async function pullBg() {
   if (!MP) return;
   try {
     const r = await MP.get(); let ch = false;
     const keys = new Set(alog.map(logKey));
-    for (const l of JSON.parse(r.log || '[]')) if (!keys.has(logKey(l))) { alog.push(l); keys.add(logKey(l)); ch = true; }
+    const lg = JSON.parse(r.log || '[]'); fwdImport(lg);
+    for (const l of lg) if (!l.fwd && !keys.has(logKey(l))) { alog.push(l); keys.add(logKey(l)); ch = true; }
     if (ch) { alog.sort((a, b) => b.t - a.t); alog = alog.slice(0, 60); store.set('alog', alog); renderAlog(); }
     const off = new Set((JSON.parse(r.cfg || '{}').alerts || []).filter(a => !a.on).map(a => a.id));
     let ac = false; for (const a of alerts) if (a.on && !a.every && off.has(a.id)) { a.on = false; ac = true; }
@@ -1298,6 +1309,219 @@ function openAlerts() {
   });
 }
 
+/* ---------- costs ---------- */
+function costCfg(sym) { return sym === 'XAU' ? { cost: Math.max(0, +S.cost.xau || 0), costPct: 0 } : { cost: 0, costPct: Math.max(0, +S.cost.btc || 0) }; }
+const costR = (sym, entry, risk) => { const c = costCfg(sym); return (c.cost + entry * c.costPct / 100) / risk; };
+
+/* ---------- economic news (USD high impact) ---------- */
+const FF_URL = 'https://nfs.faireconomy.media/ff_calendar_thisweek.json', PAGES_NEWS = 'https://somendra33-glitch.github.io/chartx/news.json';
+let NEWS = store.get('news', []);
+const newsRel = x => x.cur === 'USD' && (x.imp === 'High' || (S.news.med && x.imp === 'Medium'));
+const parseNews = d => d.map(x => ({ t: Date.parse(x.date) / 1000, title: String(x.title || ''), cur: x.country, imp: x.impact, fc: x.forecast || '', pv: x.previous || '' })).filter(x => isFinite(x.t)).sort((a, b) => a.t - b.t);
+async function loadNews() {
+  let data = null;
+  const CH = NATIVE && window.Capacitor?.Plugins?.CapacitorHttp;
+  if (CH) { try { const r = await CH.get({ url: FF_URL }); data = typeof r.data === 'string' ? JSON.parse(r.data) : r.data; } catch (e) { } }
+  const urls = NATIVE ? [PAGES_NEWS] : (location.protocol.startsWith('http') ? ['news.json', PAGES_NEWS] : [PAGES_NEWS]);
+  for (const u of urls) { if (Array.isArray(data)) break; try { const r = await fetch(u + '?t=' + Math.floor(Date.now() / 6e5), { cache: 'no-store' }); if (r.ok) data = await r.json(); } catch (e) { } }
+  if (!Array.isArray(data) || !data.length) return;
+  NEWS = parseNews(data); store.set('news', NEWS); newsTick(); requestDraw(); if (eng.sigs?.length) runAll(false);
+}
+// events that share a release time are grouped (CPI m/m + Core CPI m/m = one alert)
+function newsGroups(list) { const g = []; for (const x of list) { const l = g[g.length - 1]; if (l && l.t === x.t) l.items.push(x); else g.push({ t: x.t, items: [x] }); } return g; }
+const gTitle = g => g.items[0].title + (g.items.length > 1 ? ` +${g.items.length - 1}` : '');
+const hm = s => { s = Math.max(0, Math.round(s)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`; };
+let newsFired = new Set(store.get('newsFired', []));
+function newsTick() {
+  const now = Date.now() / 1000, rel = NEWS.filter(newsRel), groups = newsGroups(rel);
+  if (S.news.alert) {
+    let ch = false;
+    for (const g of groups) {
+      const pre = g.t - S.news.before * 60, k1 = g.t + '|pre', k2 = g.t + '|now', det = g.items.map(x => `${x.title}${x.fc ? ' (f ' + x.fc + ')' : ''}`).join(', ');
+      const fire = (k, t, b) => { newsFired.add(k); ch = true; toast(t, b, 'short', 12000); if (!bgOn()) { beep(false); navigator.vibrate?.([400, 150, 400]); sysNotify(t, b); } };
+      if (now >= pre && now < g.t && now - pre < 900 && !newsFired.has(k1)) fire(k1, `⚠ USD news in ${hm(g.t - now)}`, det + ' · Gold/BTC mein volatility aa sakti hai');
+      if (now >= g.t && now - g.t < 600 && !newsFired.has(k2)) fire(k2, '⚡ USD news out now', det);
+    }
+    if (ch) { newsFired = new Set([...newsFired].slice(-80)); store.set('newsFired', [...newsFired]); }
+  }
+  const nx = groups.find(g => g.t + 600 > now), el = $('#newsPill');
+  if (!el) return;
+  if (!S.news.on || !nx || nx.t - now > 86400 * 2) { el.classList.remove('show'); return; }
+  const soon = nx.t - now < 3600;
+  el.className = 'show' + (soon ? ' hot' : '');
+  el.innerHTML = `<b>USD</b> ${esc(gTitle(nx))} <span class="num">${nx.t <= now ? 'live' : 'in ' + hm(nx.t - now)}</span>`;
+}
+// signals formed within 30 min of a high-impact release get a warning
+function newsTag() {
+  const hi = NEWS.filter(x => x.cur === 'USD' && x.imp === 'High'); if (!hi.length) return;
+  for (const s of eng.sigs) {
+    const t = bars[s.idx].time - TZ + tfs(), n = hi.find(x => Math.abs(x.t - t) <= 1800);
+    if (n && !s.news) { s.news = n.title; s.reasons.push(`⚠ High-impact news ±30m: ${n.title}`); }
+  }
+}
+function drawNews() {
+  if (!S.news.on || !S.news.chart || tfs() > 14400 || !NEWS.length) return;
+  const last = bars.length - 1, lt = bars[last].time, ft = bars[0].time, f = tfs();
+  for (const g of newsGroups(NEWS.filter(newsRel))) {
+    const t = g.t + TZ; if (t < ft) continue;
+    let l; if (t > lt) l = last + (t - lt) / f; else { let lo = 0, hi = last; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bars[m].time <= t) lo = m; else hi = m - 1; } l = lo + (t - bars[lo].time) / f; }
+    const x = XL(l); if (x == null || x < 0 || x > area.w) continue;
+    const col = g.items.some(i => i.imp === 'High') ? '#ff6b6b' : '#ff9f43';
+    seg(x, 0, x, area.h, rgba(col, 0.55), 1, [3, 3]);
+    const d = new Date(g.t * 1000);
+    label(`USD ${gTitle(g)} · ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, x + 3, 26, col, 'rgba(11,14,20,.9)');
+  }
+}
+function openNews() {
+  const html = `<div class="sw-row"><span>News alerts<small>Release se pehle aur release pe notification</small></span><span class="tg${S.news.alert ? ' on' : ''}" data-n="alert" role="switch" tabindex="0"></span></div>
+   <div class="sw-row"><span>Kitna pehle alert</span><span class="seg" style="margin:0">${[5, 15, 30, 60].map(v => `<button data-nb="${v}" class="${S.news.before === v ? 'on' : ''}">${v}m</button>`).join('')}</span></div>
+   <div class="sw-row"><span>Chart pe news lines<small>Intraday timeframes</small></span><span class="tg${S.news.chart ? ' on' : ''}" data-n="chart" role="switch" tabindex="0"></span></div>
+   <div class="sw-row"><span>Medium impact bhi<small>Default: sirf high impact</small></span><span class="tg${S.news.med ? ' on' : ''}" data-n="med" role="switch" tabindex="0"></span></div>
+   <div class="sub">Is hafte ki USD news</div><div class="hist num" id="nlist"></div>
+   <p class="note">Source: ForexFactory calendar. Time aapke phone/laptop ke local time mein. Gold aur BTC dono USD news pe sabse zyada hilte hain — release ke ±15 min spread bhi badh jaata hai.</p>`;
+  openSheet('News calendar', html, el => {
+    const list = () => {
+      const now = Date.now() / 1000, rel = NEWS.filter(x => x.cur === 'USD' && (x.imp === 'High' || x.imp === 'Medium'));
+      let day = '';
+      el.querySelector('#nlist').innerHTML = rel.map(x => { const d = new Date(x.t * 1000), dl = d.toLocaleDateString([], { weekday: 'short', day: '2-digit', month: 'short' }); const hd = dl !== day ? `<div class="sub" style="margin:8px 0 2px">${dl}</div>` : ''; day = dl;
+        return hd + `<div style="${x.t < now - 600 ? 'opacity:.45' : ''}"><span class="tag ${x.imp === 'High' ? 's' : ''}">${x.imp === 'High' ? 'HIGH' : 'MED'}</span><span>${esc(x.title)}<br><span class="note">${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${x.fc ? ' · forecast ' + esc(x.fc) : ''}${x.pv ? ' · prev ' + esc(x.pv) : ''}</span></span><span class="note">${x.t > now ? 'in ' + hm(x.t - now) : x.t > now - 600 ? 'live' : 'done'}</span></div>`; }).join('') || '<span class="empty">News load nahi hui. Internet check karo.</span>';
+    };
+    list();
+    el.addEventListener('click', e => {
+      const t = e.target.closest('[data-n],[data-nb]'); if (!t) return;
+      if (t.dataset.nb) { S.news.before = +t.dataset.nb; el.querySelectorAll('[data-nb]').forEach(b => b.classList.toggle('on', b === t)); }
+      else { S.news[t.dataset.n] = !S.news[t.dataset.n]; t.classList.toggle('on'); }
+      save(); syncBg(); newsTick(); requestDraw(); list();
+    });
+  });
+}
+
+/* ---------- live forward record (admin): signals logged the moment they form, then tracked ---------- */
+let fwd = store.get('fwd', []);
+const fwdOn = (sym, tf) => (S.fwdKeys || []).includes(sym + '|' + tf);
+function resolveRec(f, B, tz) {
+  // B: closed bars ascending; same exit rules as the engine (half at TP1, stop to entry, rest at TP2)
+  for (const x of B) {
+    if (x.time - tz <= f.t) continue;
+    const L = f.dir > 0, stop = f.hit1 ? f.entry : f.sl;
+    if (L ? x.low <= stop : x.high >= stop) { f.exit = f.hit1 ? 'BE' : 'SL'; f.gross = f.hit1 ? 0.5 * f.rr1 : -1; break; }
+    if (L ? x.high >= f.tp2 : x.low <= f.tp2) { f.exit = 'TP2'; f.gross = 0.5 * f.rr1 + 0.5 * f.rr2; break; }
+    if (L ? x.high >= f.tp1 : x.low <= f.tp1) f.hit1 = true;
+  }
+  if (f.exit) f.R = f.gross - costR(f.sym, f.entry, f.risk);
+}
+function recordFwd() {
+  if (!ADMIN || !S.sig.on || !fwdOn(S.sym, S.tf) || bars.length < 3) return;
+  const nowS = Date.now() / 1000 + TZ, f = tfs(); let ch = false;
+  for (const s of eng.sigs.slice(-3)) {
+    const bt = bars[s.idx].time; if (nowS - (bt + f) > 1.5 * f) continue;
+    const k = `${S.sym}|${S.tf}|${bt - TZ}`; if (fwd.some(r => r.k === k)) continue;
+    fwd.push({ k, sym: S.sym, tf: S.tf, t: bt - TZ, dir: s.dir, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, risk: s.risk, grade: s.grade, rr1: S.sig.rr1, rr2: S.sig.rr2, hit1: false, exit: null, R: null, news: s.news || '', src: 'app' }); ch = true;
+  }
+  const closedB = bars.slice(0, -1);
+  for (const r of fwd) if (!r.exit && r.sym === S.sym && r.tf === S.tf) { const was = r.exit; r.hit1 = false; resolveRec(r, closedB, TZ); if (r.exit !== was) ch = true; }
+  if (ch) { fwd = fwd.slice(-300); store.set('fwd', fwd); }
+}
+function fwdImport(list) {
+  let ch = false;
+  for (const l of list) { const r = l.fwd; if (!r || fwd.some(x => x.k === r.k)) continue; fwd.push({ ...r, hit1: false, exit: null, R: null, src: '24/7' }); ch = true; }
+  if (ch) { fwd.sort((a, b) => a.t - b.t); store.set('fwd', fwd); }
+}
+// resolve open records for other symbols / timeframes too (Lab opens fetch their bars)
+async function fwdRefresh() {
+  const keys = [...new Set(fwd.filter(r => !r.exit).map(r => r.sym + '|' + r.tf))];
+  for (const k of keys) {
+    const [sym, tf] = k.split('|');
+    try { const [ex, sy] = symSrc[sym]; const d = await fetchK(ex, sy, tf, Math.min(EX[ex].max, 1000)); const B = d.slice(0, -1);
+      for (const r of fwd) if (!r.exit && r.sym === sym && r.tf === tf) { r.hit1 = false; resolveRec(r, B, TZ); } } catch (e) { }
+  }
+  store.set('fwd', fwd);
+}
+
+/* ---------- strategy lab (admin): long-history test with costs ---------- */
+const labCache = {};
+async function labHistory(sym, tf, want) {
+  const ck = sym + '|' + tf, c = labCache[ck]; if (c && Date.now() - c.at < 6e5) return c.bars;
+  const [ex, sy] = symSrc[sym], mx = EX[ex].max; let out = [], end;
+  for (let p = 0; p < Math.ceil(want / mx); p++) {
+    const d = await fetchK(ex, sy, tf, mx, end); if (!d.length) break;
+    out = d.filter(x => !out.length || x.time < out[0].time).concat(out); end = (d[0].time - TZ) * 1000 - 1; if (d.length < mx) break;
+  }
+  out = out.slice(0, -1); labCache[ck] = { at: Date.now(), bars: out }; return out;
+}
+const fR = v => (v >= 0 ? '+' : '') + v.toFixed(1) + 'R';
+const fPF = st => !st.n ? '—' : st.pf === Infinity ? '∞' : st.pf.toFixed(2);
+function spark(curve, w = 300, h = 70) {
+  if (curve.length < 2) return '';
+  const mn = Math.min(0, ...curve), mx = Math.max(0, ...curve), sx = w / (curve.length - 1), sy = (h - 8) / ((mx - mn) || 1), Yp = v => h - 4 - (v - mn) * sy;
+  const pts = curve.map((v, i) => `${(i * sx).toFixed(1)},${Yp(v).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:${h}px;display:block"><line x1="0" x2="${w}" y1="${Yp(0)}" y2="${Yp(0)}" stroke="#3a4357" stroke-dasharray="3 3"/><polyline points="${pts}" fill="none" stroke="${curve[curve.length - 1] >= 0 ? '#16c784' : '#ea3943'}" stroke-width="1.6"/></svg>`;
+}
+function verdict(st, h1, h2) {
+  if (st.n < 30) return ['warn', 'Sample bahut chhota hai', `Sirf ${st.n} trades — isse koi nateeja nahi nikalta. Lamba timeframe ya zyada history chahiye.`];
+  if (st.net <= 0) return ['bad', 'Is setting pe edge nahi mila', 'Cost ke baad result negative hai. Is setup pe blindly paisa mat lagao — sirf confluence/analysis ke liye use karo.'];
+  if (h1.net <= 0 || h2.net <= 0 || st.pf < 1.15) return ['warn', 'Positive, lekin consistent nahi', 'Ek hisse mein profit, doosre mein loss (ya profit factor patla). Ye luck bhi ho sakta hai — pehle forward test karo.'];
+  return ['good', 'Positive aur dono halves mein consistent', 'Achha sign hai, lekin ye pichla data hai. Pehle 30+ forward trades demo/chhote size pe check karo, phir size badhao.'];
+}
+function fwdHtml(list) {
+  const done = list.filter(r => r.exit), st = CX.tradeStats(done), open = list.filter(r => !r.exit);
+  const since = list.length ? new Date(list[0].t * 1000).toLocaleDateString([], { day: '2-digit', month: 'short' }) : null;
+  return `<div class="stats num"><div class="stat"><span>Closed</span><b>${st.n}</b></div><div class="stat"><span>Win (after cost)</span><b>${st.n ? (st.win * 100).toFixed(0) + '%' : '—'}</b></div>
+   <div class="stat"><span>Net</span><b class="${st.net >= 0 ? 'up' : 'dn'}">${st.n ? fR(st.net) : '—'}</b></div><div class="stat"><span>Open</span><b>${open.length}</b></div></div>
+   <p class="note" style="margin:6px 0">${since ? `${since} se, live bante hi record hue signals. Ye repaint nahi hota — yahi asli test hai.` : 'Abhi tak koi live signal record nahi hua. Signal bante hi yahan aa jayega (24/7 on ho to app band hone pe bhi).'}</p>
+   <div class="hist num">${list.slice(-15).reverse().map(r => `<div><span class="tag ${r.dir > 0 ? 'l' : 's'}">${r.sym} ${r.tf} ${r.dir > 0 ? 'BUY' : 'SELL'}</span><span>${fmt(r.entry, SYMS[r.sym].dp)} <span class="note">${new Date(r.t * 1000).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${r.news ? ' · ⚠ news' : ''}</span></span><b class="${r.R > 0 ? 'up' : r.R < 0 ? 'dn' : ''}">${r.exit ? r.exit + ' ' + (r.R >= 0 ? '+' : '') + r.R.toFixed(2) + 'R' : 'Open'}</b></div>`).join('')}</div>`;
+}
+function openLab() {
+  const L = { sym: S.sym, tf: ['5m', '15m', '1h', '4h'].includes(S.tf) ? S.tf : '15m' };
+  const html = `<div class="seg">${Object.keys(SYMS).map(k => `<button data-ls="${k}" class="${k === L.sym ? 'on' : ''}">${SYMS[k].label}</button>`).join('')}</div>
+   <div class="seg">${['5m', '15m', '1h', '4h'].map(k => `<button data-lt="${k}" class="${k === L.tf ? 'on' : ''}">${k}</button>`).join('')}</div>
+   <div class="ps rk"><label>Gold cost / trade ($ per oz)<input type="number" step="0.05" min="0" id="cxau" value="${S.cost.xau}"></label><label>BTC cost / trade (%)<input type="number" step="0.01" min="0" id="cbtc" value="${S.cost.btc}"></label></div>
+   <p class="note" style="margin:4px 0 10px">Cost = spread + commission + slippage (aane-jaane ka total). Apne broker ke hisaab se daalo.</p>
+   <div id="labout"><div class="empty">Loading history…</div></div>
+   <div class="sub">Live forward record</div><div id="fwdout"></div>
+   <div class="sub">Forward record kin charts pe chale</div><div class="grid-add" id="fkeys"></div>`;
+  openSheet('Strategy lab', html, el => {
+    const keys = () => { el.querySelector('#fkeys').innerHTML = ['XAU', 'BTC'].flatMap(s => ['5m', '15m', '1h', '4h'].map(t => `<button class="chip${fwdOn(s, t) ? ' gold' : ''}" data-fk="${s}|${t}">${SYMS[s].label} ${t}</button>`)).join(''); };
+    const fw = () => { el.querySelector('#fwdout').innerHTML = fwdHtml(fwd); };
+    let run = 0;
+    const go = async () => {
+      const my = ++run, out = el.querySelector('#labout'); out.innerHTML = '<div class="empty">Lambi history load ho rahi hai…</div>';
+      let B; try { B = await labHistory(L.sym, L.tf, 6000); } catch (e) { if (my === run) out.innerHTML = '<div class="empty">History load nahi hui. Internet check karo.</div>'; return; }
+      if (my !== run) return;
+      const cfg = { ...S.sig, len: S.smc.len, ...costCfg(L.sym), allClosed: true };
+      const e = CX.runEngine(B, cfg), done = e.sigs.filter(s => s.exitIdx != null), st = CX.tradeStats(done);
+      const mid = B[Math.floor(B.length / 2)].time, h1 = CX.tradeStats(done.filter(s => B[s.idx].time < mid)), h2 = CX.tradeStats(done.filter(s => B[s.idx].time >= mid));
+      const grp = (fn) => { const m = {}; for (const s of done) { const k = fn(s); (m[k] = m[k] || []).push(s); } return Object.entries(m).map(([k, v]) => [k, CX.tradeStats(v)]); };
+      const sess = s => { const h = new Date((B[s.idx].time - TZ) * 1000).getUTCHours(); return h < 7 ? 'Asia' : h < 13 ? 'London' : h < 17 ? 'London+NY' : h < 22 ? 'New York' : 'Late'; };
+      const mon = s => new Date((B[s.idx].time - TZ) * 1000).toISOString().slice(0, 7);
+      const sens = [2, 3, 4].map(v => [v, CX.tradeStats(CX.runEngine(B, { ...cfg, sens: v }).sigs.filter(s => s.exitIdx != null))]);
+      const days = ((B[B.length - 1].time - B[0].time) / 86400).toFixed(0), [vc, vt, vb] = verdict(st, h1, h2);
+      const row = (k, s) => `<div><span>${esc(k)}</span><span class="note">${s.n} trades · ${s.n ? (s.win * 100).toFixed(0) : 0}% win · PF ${fPF(s)}</span><b class="${s.net >= 0 ? 'up' : 'dn'}">${fR(s.net)}</b></div>`;
+      out.innerHTML = `<div class="verdict ${vc}"><b>${vt}</b><span>${vb}</span></div>
+       <p class="note" style="margin:8px 0">${SYMS[L.sym].name} ${L.tf} · ${B.length} candles (~${days} din) · aapki current settings (sensitivity ${S.sig.sens}, TP ${S.sig.rr1}R / ${S.sig.rr2}R)</p>
+       <div class="stats num"><div class="stat"><span>Trades</span><b>${st.n}</b></div><div class="stat"><span>Win (after cost)</span><b>${st.n ? (st.win * 100).toFixed(0) + '%' : '—'}</b></div>
+        <div class="stat"><span>Net after cost</span><b class="${st.net >= 0 ? 'up' : 'dn'}">${fR(st.net)}</b></div><div class="stat"><span>Profit factor</span><b>${fPF(st)}</b></div>
+        <div class="stat"><span>Max drawdown</span><b class="dn">-${st.dd.toFixed(1)}R</b></div><div class="stat"><span>Cost paid</span><b>${st.cost.toFixed(1)}R</b></div></div>
+       ${spark(st.curve)}
+       <p class="note" style="margin:6px 0">Full TP2: ${st.tp2} · TP1 phir breakeven: ${st.be} · Stop loss: ${st.sl}. "Win" mein TP1+BE wale bhi gine jaate hain — asli full winners sirf ${st.n ? (st.tp2 / st.n * 100).toFixed(0) : 0}%.</p>
+       <div class="sub">Consistency (pehla half vs doosra half)</div><div class="hist num">${row('Pehla half', h1)}${row('Doosra half', h2)}</div>
+       <div class="sub">Grade ke hisaab se</div><div class="hist num">${grp(s => s.grade).sort().map(([k, s]) => row(k, s)).join('')}</div>
+       <div class="sub">Session ke hisaab se (UTC)</div><div class="hist num">${grp(sess).map(([k, s]) => row(k, s)).join('')}</div>
+       <div class="sub">Mahine ke hisaab se</div><div class="hist num">${grp(mon).sort().map(([k, s]) => row(k, s)).join('')}</div>
+       <div class="sub">Sensitivity compare</div><div class="hist num">${sens.map(([v, s]) => row(['', '', 'Aggressive (2)', 'Balanced (3)', 'Strict (4)'][v], s)).join('')}</div>
+       <p class="note">Same data pe sabse achha number chun lena = overfitting. Wahi setting rakho jo dono halves aur forward record mein bhi tike.</p>`;
+    };
+    keys(); fw(); go(); fwdRefresh().then(fw);
+    el.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.ls) { L.sym = b.dataset.ls; el.querySelectorAll('[data-ls]').forEach(x => x.classList.toggle('on', x === b)); go(); }
+      if (b.dataset.lt) { L.tf = b.dataset.lt; el.querySelectorAll('[data-lt]').forEach(x => x.classList.toggle('on', x === b)); go(); }
+      if (b.dataset.fk) { const k = b.dataset.fk, a = new Set(S.fwdKeys || []); a.has(k) ? a.delete(k) : a.add(k); S.fwdKeys = [...a]; save(); syncBg(); keys(); }
+    });
+    el.addEventListener('change', e => { if (e.target.id === 'cxau' || e.target.id === 'cbtc') { S.cost[e.target.id === 'cxau' ? 'xau' : 'btc'] = Math.max(0, +e.target.value || 0); save(); syncBg(); runAll(false); go(); } });
+  });
+}
+
 /* ---------- keyboard ---------- */
 addEventListener('keydown', e => {
   if (e.target.matches('input')) return;
@@ -1314,10 +1538,12 @@ makeMain();
 feeds.XAU.connect(); feeds.BTC.connect(); fetch24h('XAU'); fetch24h('BTC');
 load();
 syncSubs();
+{ const p = document.createElement('button'); p.id = 'newsPill'; p.dataset.h = 'news'; wrap.appendChild(p); }
+loadNews(); setInterval(loadNews, 30 * 60e3); setInterval(newsTick, 20e3);
 if (MP) {
   if (S.bg24 === undefined) enableBg(true); else { syncBg(); pullBg(); }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pullBg(); });
 }
 if ('serviceWorker' in navigator && !NATIVE && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
-window.__cx = { S, get bars() { return bars; }, get eng() { return eng; }, chart, mon, runAlerts, syncSubs, get alerts() { return alerts; }, feeds };
+window.__cx = { get NEWS() { return NEWS; }, set NEWS(v) { NEWS = v; }, newsTick, get fwd() { return fwd; }, openLab, openNews, S, get bars() { return bars; }, get eng() { return eng; }, chart, mon, runAlerts, syncSubs, get alerts() { return alerts; }, feeds };
 })();

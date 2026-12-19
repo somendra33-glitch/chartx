@@ -19,6 +19,38 @@
     for (let i = 0; i < SRC[sym].length; i++) { try { const [u, s] = SRC[sym][i]; return { src: i, bars: await get(u, s, tf, u.includes('fapi') ? 1500 : 1000) }; } catch (e) { err = e; } }
     throw err;
   }
+  // ---- USD news alerts (feed fetched natively, no CORS) ----
+  const FF = 'https://nfs.faireconomy.media/ff_calendar_thisweek.json', PAGES = 'https://somendra33-glitch.github.io/chartx/news.json';
+  let news = [], newsAt = 0, newsInit = false; const fired = new Set();
+  async function newsLoad() {
+    if (Date.now() - newsAt < 30 * 60e3 && news.length) return;
+    let txt = '';
+    try { if (window.CXN && CXN.http) txt = CXN.http(FF); } catch (e) { }
+    if (!txt) { try { const r = await fetch(PAGES + '?t=' + Math.floor(Date.now() / 6e5), { cache: 'no-store' }); if (r.ok) txt = await r.text(); } catch (e) { } }
+    try { const d = JSON.parse(txt); if (Array.isArray(d) && d.length) { news = d.map(x => ({ t: Date.parse(x.date) / 1000, title: x.title, cur: x.country, imp: x.impact, fc: x.forecast })).filter(x => isFinite(x.t)); newsAt = Date.now(); } } catch (e) { }
+  }
+  function newsCheck(p) {
+    const now = Date.now() / 1000, rel = news.filter(x => x.cur === 'USD' && (x.imp === 'High' || (p.med && x.imp === 'Medium'))), g = {};
+    for (const x of rel) (g[x.t] = g[x.t] || []).push(x);
+    for (const t of Object.keys(g).map(Number)) {
+      const pre = t - (p.before || 15) * 60, k1 = t + 'pre', k2 = t + 'now';
+      if (!newsInit) { if (now >= pre) fired.add(k1); if (now >= t) fired.add(k2); continue; }
+      const det = g[t].map(x => x.title + (x.fc ? ' (f ' + x.fc + ')' : '')).join(', ');
+      if (now >= pre && now < t && !fired.has(k1)) { fired.add(k1); CXN.notify('⚠ USD news in ' + Math.max(1, Math.round((t - now) / 60)) + ' min', det + ' · Gold/BTC volatility'); }
+      if (now >= t && now - t < 600 && !fired.has(k2)) { fired.add(k2); CXN.notify('⚡ USD news out now', det); }
+    }
+    newsInit = true;
+  }
+  // ---- live forward record of engine signals (admin) ----
+  function fwdCheck(sym, tf, m, i, cfg, len) {
+    const cost = sym === 'XAU' ? { cost: +(cfg.cost && cfg.cost.xau) || 0, costPct: 0 } : { cost: 0, costPct: +(cfg.cost && cfg.cost.btc) || 0 };
+    const sg = cfg.sig || { sens: 3, rr1: 1.5, rr2: 3 };
+    const e = CX.runEngine(m.bars.slice(0, i + 1), { ...sg, len, ...cost, allClosed: true }), s = e.sigs.find(x => x.idx === i);
+    if (!s) return;
+    const bar = m.bars[i], k = sym + '|' + tf + '|' + bar.time, dpp = NAME[sym][1];
+    CXN.log(JSON.stringify({ t: Date.now(), bt: bar.time, name: 'fwd', sym, tf, fwd: { k, sym, tf, t: bar.time, dir: s.dir, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, risk: s.risk, grade: s.grade, rr1: sg.rr1, rr2: sg.rr2 } }));
+    CXN.notify((s.dir > 0 ? '▲ BUY ' : '▼ SELL ') + NAME[sym][0] + ' ' + tf + ' · ' + s.grade, 'Entry ' + fmt(s.entry, dpp) + ' · SL ' + fmt(s.sl, dpp) + ' · TP1 ' + fmt(s.tp1, dpp) + ' · TP2 ' + fmt(s.tp2, dpp));
+  }
   const fmt = (p, d) => Number(p).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
   function evaluate(sym, tf, m, i, alerts, len) {
     const c = CX.actx(m.bars.slice(0, i + 1), 0, len), bar = m.bars[i];
@@ -37,7 +69,10 @@
     if (busy) return; busy = true;
     try {
       const cfg = JSON.parse(CXN.config() || '{}'), len = cfg.len || 5;
-      const alerts = (cfg.alerts || []).filter(a => a.on), keys = new Set();
+      if (cfg.role && !window.CX_ROLE_FIXED) window.CX_ROLE = cfg.role === 'admin' ? 'admin' : 'user';
+      const admin = window.CX_ROLE === 'admin', fk = new Set(admin ? (cfg.fwd || []) : []);
+      if (cfg.news && cfg.news.alert !== false) { await newsLoad(); newsCheck(cfg.news); }
+      const alerts = (cfg.alerts || []).filter(a => a.on), keys = new Set(fk);
       for (const a of alerts) for (const s of (a.sym === 'both' ? ['XAU', 'BTC'] : [a.sym])) keys.add(s + '|' + a.tf);
       for (const k of Object.keys(st)) if (!keys.has(k)) delete st[k];
       const now = Date.now() / 1000;
@@ -61,7 +96,7 @@
           m.err = 0;
           for (let i = Math.max(0, m.bars.length - 4); i < m.bars.length; i++) {
             const b = m.bars[i];
-            if (b.time > m.last && b.time + sec <= now) { m.last = b.time; evaluate(sym, tf, m, i, alerts, len); }
+            if (b.time > m.last && b.time + sec <= now) { m.last = b.time; evaluate(sym, tf, m, i, alerts, len); if (fk.has(k)) { try { fwdCheck(sym, tf, m, i, cfg, len); } catch (e) { } } }
           }
         } catch (e) { if (m) { m.err = (m.err || 0) + 1; if (m.err > 8) delete st[k]; } else delete st[k]; }
       }

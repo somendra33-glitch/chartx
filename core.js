@@ -144,12 +144,17 @@ function runEngine(b, cfg) {
     }
     return false;
   };
-  const fin = (s, j, ex, R) => { s.exitIdx = j; s.exit = ex; s.R = R; return true; };
+  // trading cost (spread + commission + slippage) in price units, charged once per trade, expressed in R
+  const costOf = s => (cfg.cost || 0) + s.entry * (cfg.costPct || 0) / 100;
+  const fin = (s, j, ex, R) => { s.exitIdx = j; s.exit = ex; s.gross = R; s.costR = costOf(s) / s.risk; s.R = R - s.costR; return true; };
   const start = Math.max(30, (cfg.len || 5) * 2 + 5);
-  let zi = 0; const live = [];
+  let zi = 0; const live = [], open = [];
   for (let i = start; i < closed; i++) {
     while (zi < zones.length && zones[zi].created < i) live.push(zones[zi++]);
-    if (act) { if (resolve(act, i)) act = null; if (!cfg.noBlock) continue; }
+    // every open trade is resolved on its own, so noBlock mode does not drop overlapping trades
+    for (let q = open.length - 1; q >= 0; q--) if (resolve(open[q], i)) open.splice(q, 1);
+    act = open.length ? open[open.length - 1] : null;
+    if (act && !cfg.noBlock) continue;
     const A = at[i]; if (!A || e200[i] == null) continue;
     const x = b[i];
     for (const dir of [1, -1]) {
@@ -176,15 +181,24 @@ function runEngine(b, cfg) {
       risk = Math.min(Math.max(risk, 0.6 * A), 3 * A);
       const e = x.close;
       act = { dir, idx: i, entry: e, sl: e - dir * risk, sl0: e - dir * risk, tp1: e + dir * risk * cfg.rr1, tp2: e + dir * risk * cfg.rr2, risk, score: sc, grade: sc >= 5 ? 'A+' : sc >= 4 ? 'A' : sc >= 3 ? 'B' : 'C', reasons: rs, hit1: false, exitIdx: null, exit: null, R: null };
-      sigs.push(act); break;
+      sigs.push(act); open.push(act); break;
     }
   }
-  if (act) { if (!cfg.allClosed && closed > act.idx) resolve(act, closed); if (act.exitIdx != null) act = null; }
+  if (!cfg.allClosed) for (let q = open.length - 1; q >= 0; q--) if (closed > open[q].idx && resolve(open[q], closed)) open.splice(q, 1);
+  act = open.length ? open[open.length - 1] : null;
   out.sigs = sigs; out.active = act;
-  const done = sigs.filter(s => s.exitIdx != null);
-  const wins = done.filter(s => s.R > 0), gw = wins.reduce((a, s) => a + s.R, 0), gl = -done.filter(s => s.R < 0).reduce((a, s) => a + s.R, 0);
-  out.stats = { n: done.length, win: done.length ? wins.length / done.length : 0, net: gw - gl, pf: gl ? gw / gl : (gw ? Infinity : 0) };
+  out.stats = tradeStats(sigs.filter(s => s.exitIdx != null));
   return out;
+}
+
+/* Honest trade statistics: R after costs, outcome split, drawdown */
+function tradeStats(done) {
+  const wins = done.filter(s => s.R > 0), gw = wins.reduce((a, s) => a + s.R, 0), gl = -done.filter(s => s.R < 0).reduce((a, s) => a + s.R, 0);
+  let eq = 0, pk = 0, dd = 0; const curve = [0];
+  for (const s of done) { eq += s.R; pk = Math.max(pk, eq); dd = Math.max(dd, pk - eq); curve.push(eq); }
+  const cnt = k => done.filter(s => s.exit === k).length;
+  return { n: done.length, win: done.length ? wins.length / done.length : 0, net: gw - gl, pf: gl ? gw / gl : (gw ? Infinity : 0), avg: done.length ? (gw - gl) / done.length : 0,
+    tp2: cnt('TP2'), be: cnt('BE'), sl: cnt('SL'), dd, curve, cost: done.reduce((a, s) => a + (s.costR || 0), 0) };
 }
 
 /* Timeframe read: trend, structure, momentum → score -100..100 (closed bars only) */
@@ -246,16 +260,16 @@ const COND = {
     const e = c.g('eng', () => runEngine(c.b.slice(0, i + 1), { sens: 2, rr1: 1.5, rr2: 3, len: c.len, allClosed: true, noBlock: true }));
     const s = e.sigs.find(x => x.idx === i); if (!s || !okDir(p, s.dir)) return false;
     const rank = { 'A+': 4, A: 3, B: 2, C: 1 }; if (rank[s.grade] < rank[p.grade]) return false;
-    if (typeof window !== 'undefined' && window.CX_ROLE === 'admin') return { dir: s.dir, msg: `${s.grade} ${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp2)}` };
+    if (typeof window !== 'undefined' && window.CX_ROLE === 'admin') return { dir: s.dir, sig: { dir: s.dir, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, risk: s.risk, grade: s.grade, score: s.score }, msg: `${s.grade} ${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp2)}` };
     return { dir: s.dir, msg: `${s.dir > 0 ? 'Bullish' : 'Bearish'} confluence ${s.score} · ${s.reasons.slice(0, 3).join(', ')}` }; } },
   trend: { n: 'Filter: trend', filter: true, p: { dir: 'up' }, f(c, i, p) { const C = c.C(), a = c.E(50), b = c.E(200); if (b[i] == null) return false; const d = C[i] > b[i] && a[i] > b[i] ? 1 : C[i] < b[i] && a[i] < b[i] ? -1 : 0; return d && okDir(p, d) ? { dir: d, msg: `Trend ${d > 0 ? 'up' : 'down'} (EMA 50/200)` } : false; } },
   pd: { n: 'Filter: premium / discount', filter: true, p: { zone: 'discount' }, f(c, i, p) { const r = c.smc().range; if (!r) return false; const pct = (c.b[i].close - r.lo) / ((r.hi - r.lo) || 1); const ok = p.zone === 'discount' ? pct < 0.5 : pct > 0.5; return ok ? { dir: 0, msg: `In ${p.zone} (${(pct * 100).toFixed(0)}% of range)` } : false; } },
   session: { n: 'Filter: session', filter: true, p: { s: 'london_ny' }, f(c, i, p) { const h = ((((c.b[i].time - c.tz) % 86400) + 86400) % 86400) / 3600; const L = h >= 7 && h < 16, N = h >= 13 && h < 22, A = h < 8; const ok = p.s === 'london_ny' ? (L || N) : p.s === 'london' ? L : p.s === 'ny' ? N : A; return ok ? { dir: 0, msg: '' } : false; } },
 };
 function evalAlert(c, i, conds) {
-  const parts = []; let dir = 0;
-  for (const q of conds) { const d = COND[q.t]; if (!d) return false; const r = d.f(c, i, { ...d.p, ...q.p }); if (!r) return false; if (r.msg) parts.push(r.msg); if (r.dir) dir = dir || r.dir; }
-  return { dir, msg: parts.join(' · ') };
+  const parts = []; let dir = 0, sig = null;
+  for (const q of conds) { const d = COND[q.t]; if (!d) return false; const r = d.f(c, i, { ...d.p, ...q.p }); if (!r) return false; if (r.msg) parts.push(r.msg); if (r.dir) dir = dir || r.dir; if (r.sig) sig = r.sig; }
+  return { dir, msg: parts.join(' · '), sig };
 }
 
 function vprofile(b, i0, i1, rows) {
@@ -272,5 +286,5 @@ function vprofile(b, i0, i1, rows) {
   while (acc < tot * 0.7 && (a > 0 || z < rows - 1)) { const dn = a > 0 ? bins[a - 1].v : -1, upv = z < rows - 1 ? bins[z + 1].v : -1; if (upv >= dn) acc += bins[++z].v; else acc += bins[--a].v; }
   return { bins, poc, max: bins[poc].v, vah: bins[z].hi, val: bins[a].lo, pocPx: (bins[poc].lo + bins[poc].hi) / 2 };
 }
-window.CX = { vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, isPH, isPL, analyze };
+window.CX = { vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, tradeStats, isPH, isPL, analyze };
 })();

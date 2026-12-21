@@ -168,12 +168,17 @@ function setPriceLines() {
 }
 
 /* ---------- data ---------- */
+/* a host that hangs (common on mobile networks) must not freeze the app: time out and try the next one; remember which host works */
+function tfetch(url, ms = 8000) { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); return fetch(url, { signal: c.signal }).finally(() => clearTimeout(t)); }
+const goodHost = {};
 async function fetchK(ex, sym, tf, limit, endTime) {
   let err;
-  for (const u of EX[ex].rest) {
+  const list = EX[ex].rest, g = goodHost[ex], order = g ? [g, ...list.filter(u => u !== g)] : list;
+  for (const u of order) {
     try {
-      const r = await fetch(`${u}?symbol=${sym}&interval=${tf}&limit=${limit}${endTime ? '&endTime=' + endTime : ''}`);
+      const r = await tfetch(`${u}?symbol=${sym}&interval=${tf}&limit=${limit}${endTime ? '&endTime=' + endTime : ''}`);
       if (!r.ok) throw new Error('HTTP ' + r.status);
+      goodHost[ex] = u;
       const j = await r.json();
       return j.map(k => ({ time: k[0] / 1000 + TZ, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch (e) { err = e; }
@@ -245,8 +250,8 @@ setInterval(loadDaily, 10 * 60 * 1000);
 
 async function fetch24h(key) {
   const [ex, sym] = symSrc[key];
-  const u = ex === 'bnf' ? 'https://fapi.binance.com/fapi/v1/ticker/24hr' : 'https://api.binance.com/api/v3/ticker/24hr';
-  try { const j = await (await fetch(`${u}?symbol=${sym}`)).json(); const t = tick[key]; if (t.c == null) t.c = +j.lastPrice; t.o = +j.openPrice; t.h = +j.highPrice; t.l = +j.lowPrice; renderSyms(); if (key === S.sym) renderMarket(); } catch (e) { }
+  const u = ex === 'bnf' ? 'https://fapi.binance.com/fapi/v1/ticker/24hr' : (goodHost.bns || EX.bns.rest[0]).replace('/klines', '/ticker/24hr');
+  try { const j = await (await tfetch(`${u}?symbol=${sym}`)).json(); const t = tick[key]; if (t.c == null) t.c = +j.lastPrice; t.o = +j.openPrice; t.h = +j.highPrice; t.l = +j.lowPrice; renderSyms(); if (key === S.sym) renderMarket(); } catch (e) { }
 }
 /* ---------- multi-timeframe analysis ---------- */
 const MTF_TFS = ['5m', '15m', '1h', '4h', '1d'], MTF_W = { '5m': .1, '15m': .2, '1h': .25, '4h': .25, '1d': .2 };
@@ -308,9 +313,11 @@ class Feed {
     this.subs.add(this.sym + '@miniTicker');
     const urls = EX[this.ex].ws, ws = new WebSocket(urls[this.wi % urls.length]);
     this.ws = ws;
-    ws.onopen = () => { this.retry = 0; this.send('SUBSCRIBE', [...this.subs]); if (this.key === S.sym) setStatus('live', 'Live'); if (this.opened) { if (this.key === S.sym) gapFill(); Object.keys(mon).filter(k => k.startsWith(this.key + '|')).forEach(monLoad); } this.opened = true; };
+    // a socket stuck in CONNECTING never fires close: give up after 8s and rotate
+    this.ot = setTimeout(() => { if (ws.readyState === 0) { try { ws.close(); } catch (e) { } if (this.ws === ws && ws.onclose) ws.onclose(); } }, 8000);
+    ws.onopen = () => { clearTimeout(this.ot); this.retry = 0; this.send('SUBSCRIBE', [...this.subs]); if (this.key === S.sym) setStatus('live', 'Live'); if (this.opened) { if (this.key === S.sym) gapFill(); Object.keys(mon).filter(k => k.startsWith(this.key + '|')).forEach(monLoad); } this.opened = true; };
     ws.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (m.e === 'kline') onKline(this.key, m); else if (m.e === '24hrMiniTicker') onTicker(this.key, m); };
-    ws.onclose = () => { if (this.key === S.sym) setStatus('wait', 'Reconnecting'); this.retry++; if (this.retry > 2) this.wi++; this.rt = setTimeout(() => this.connect(), Math.min(10000, 400 * 2 ** this.retry)); };
+    ws.onclose = () => { clearTimeout(this.ot); ws.onclose = null; if (this.key === S.sym) setStatus('wait', 'Reconnecting'); this.retry++; if (this.retry > 2) this.wi++; this.rt = setTimeout(() => this.connect(), Math.min(10000, 400 * 2 ** this.retry)); };
     ws.onerror = () => { try { ws.close(); } catch (e) { } };
   }
   send(method, params) { if (params.length && this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ method, params, id: Math.floor(Math.random() * 1e8) })); }
@@ -696,7 +703,19 @@ function drawMeasure() {
 
 /* ---------- alerts / notifications ---------- */
 let actx = null;
-function unlockAudio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { } } else if (actx.state === 'suspended') actx.resume(); }
+function unlockAudio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { } } else if (actx.state === 'suspended') actx.resume(); loadSounds(); }
+/* three alert kinds, three sounds: signal (BUY/SELL), alert (custom + price), news */
+const SND = {};
+const sndP = {};
+function loadSounds() { if (!actx) return; for (const k of ['signal', 'alert', 'news']) if (!sndP[k]) sndP[k] = fetch('sounds/cx_' + k + '.wav').then(r => r.arrayBuffer()).then(b => actx.decodeAudioData(b)).then(buf => { SND[k] = buf; }).catch(() => { delete sndP[k]; }); }
+async function testSound(kind) { unlockAudio(); try { await sndP[kind]; } catch (e) { } const was = S.sig.sound; S.sig.sound = true; play(kind, true); S.sig.sound = was; }
+function play(kind, up) {
+  if (!S.sig.sound || !actx) return;
+  if (actx.state === 'suspended') actx.resume();
+  const buf = SND[kind];
+  if (buf) { try { const src = actx.createBufferSource(), g = actx.createGain(); g.gain.value = 0.8; src.buffer = buf; src.connect(g).connect(actx.destination); src.start(); return; } catch (e) { } }
+  beep(up);
+}
 function beep(up) {
   if (!S.sig.sound || !actx) return;
   try { const t = actx.currentTime; [0, 0.16].forEach((d, i) => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = up ? (i ? 1046 : 784) : (i ? 523 : 784); g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.14); o.connect(g).connect(actx.destination); o.start(t + d); o.stop(t + d + 0.15); }); } catch (e) { }
@@ -704,8 +723,9 @@ function beep(up) {
 const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 const LN = NATIVE ? window.Capacitor.Plugins.LocalNotifications : null;
 let nid = 1;
-function sysNotify(title, body) {
-  if (LN) { if (S.sig.notify) LN.schedule({ notifications: [{ id: nid++, title, body, smallIcon: 'ic_stat_chartx', iconColor: '#f3ba2f' }] }).catch(() => { }); return; }
+const CHAN = { signal: 'cx_signal_v1', alert: 'cx_alert_v2', news: 'cx_news_v1' };
+function sysNotify(title, body, kind = 'alert') {
+  if (LN) { if (S.sig.notify) LN.schedule({ notifications: [{ id: nid++, title, body, channelId: CHAN[kind] || CHAN.alert, smallIcon: 'ic_stat_chartx', iconColor: '#f3ba2f' }] }).catch(() => { }); return; }
   if (!S.sig.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
   const opt = { body, icon: 'icon.svg', badge: 'icon.svg', tag: 'cx-' + Date.now() };
   if (navigator.serviceWorker?.controller) navigator.serviceWorker.ready.then(r => r.showNotification(title, opt)).catch(() => { });
@@ -713,14 +733,14 @@ function sysNotify(title, body) {
 }
 function alertSignal(s) {
   const L = s.dir > 0, t = ADMIN ? `${L ? 'BUY' : 'SELL'} ${SYMS[S.sym].name} · ${S.tf}` : `${L ? 'Bullish' : 'Bearish'} setup · ${SYMS[S.sym].name} ${S.tf}`, b = ADMIN ? `Entry ${fmt(s.entry)} · SL ${fmt(s.sl)} · TP ${fmt(s.tp2)}` : `Confluence ${s.score}: ${s.reasons.slice(0, 3).join(', ')}`;
-  toast(t, b, L ? 'long' : 'short'); beep(L); navigator.vibrate?.([180, 80, 180]); sysNotify(t, b);
+  toast(t, b, L ? 'long' : 'short'); play('signal', L); navigator.vibrate?.([500, 150, 500, 150, 500]); sysNotify(t, b, 'signal');
 }
 function checkAlerts(px) {
   if (lastPx != null) {
     let ch = false;
     for (const d of drawings) if (d.t === 'alert' && !d.trig) {
       const p = d.pts[0].p;
-      if ((lastPx < p && px >= p) || (lastPx > p && px <= p)) { d.trig = true; ch = true; const t = `Price alert · ${SYMS[S.sym].name}`, b = `Crossed ${fmt(p)} (now ${fmt(px)})`; toast(t, b); beep(px >= p); navigator.vibrate?.([300, 100, 300]); sysNotify(t, b); }
+      if ((lastPx < p && px >= p) || (lastPx > p && px <= p)) { d.trig = true; ch = true; const t = `Price alert · ${SYMS[S.sym].name}`, b = `Crossed ${fmt(p)} (now ${fmt(px)})`; toast(t, b); play('alert', px >= p); navigator.vibrate?.([300, 100, 300]); sysNotify(t, b, 'alert'); }
     }
     if (ch) saveDrawings();
   }
@@ -961,7 +981,7 @@ $('#side').addEventListener('click', e => {
   if (!t) return;
   const k = t.dataset.s;
   if (k === 'sig') { S.sig.on = !S.sig.on; S.cleanBackup = null; }
-  if (k === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) beep(true); }
+  if (k === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) setTimeout(() => play('signal', true), 150); }
   if (k === 'sr') { S.lv.sr = !S.lv.sr; }
   if (k === 'notify') {
     if (!S.sig.notify && LN) LN.requestPermissions().then(p => { S.sig.notify = p.display === 'granted'; if (!S.sig.notify) toast('Notifications blocked', 'Phone settings me ChartX ko allow karo'); save(); renderSide(); });
@@ -974,6 +994,14 @@ $('#side').addEventListener('change', e => { if (e.target.id === 'rr1' || e.targ
 
 /* ---------- sheets ---------- */
 function openSheet(title, html, bind) { $('#shT').textContent = title; const ob = $('#shB'), nb = ob.cloneNode(false); ob.replaceWith(nb); nb.innerHTML = html; $('#sheet').classList.add('show'); $('#scrim').classList.add('show'); bind && bind($('#shB')); }
+/* Android back button: close whatever is open first; return false when nothing is (the app then goes to background, it is not killed) */
+window.cxBack = function () {
+  if ($('#sheet').classList.contains('show') || $('#side').classList.contains('open')) { closeSheets(); return true; }
+  if (tool !== 'cursor' || temp || selId != null) { setTool('cursor'); select(null); requestDraw(); return true; }
+  if ($('#drawbar').classList.contains('show')) { $('#drawbar').classList.remove('show'); renderHbtns(); return true; }
+  if (document.fullscreenElement) { document.exitFullscreen?.(); return true; }
+  return false;
+};
 function closeSheets() { $('#sheet').classList.remove('show'); $('#side').classList.remove('open'); $('#scrim').classList.remove('show'); }
 $('#shX').onclick = closeSheets; $('#scrim').onclick = closeSheets;
 function openInd() {
@@ -1241,7 +1269,7 @@ function fireAlert(a, sym, tf, res, bar) {
   const title = `${arrow}${a.name} · ${SYMS[sym].name} ${tf}`, body = (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, SYMS[sym].dp);
   toast(title, body, res.dir > 0 ? 'long' : res.dir < 0 ? 'short' : '', 9000);
   // with 24/7 on, the background service sends the phone notification, so don't send a second one
-  if (!bgOn()) { beep(res.dir >= 0); navigator.vibrate?.([250, 100, 250, 100, 250]); sysNotify(title, body, true); }
+  if (!bgOn()) { const kind = a.conds?.some(c => c.t === 'signal') ? 'signal' : 'alert'; play(kind, res.dir >= 0); navigator.vibrate?.(kind === 'signal' ? [500, 150, 500, 150, 500] : [300, 120, 300]); sysNotify(title, body, kind); }
   const l = { t: Date.now(), bt: bar.time - TZ, name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close };
   if (alog.some(x => logKey(x) === logKey(l))) return;
   alog.unshift(l); alog = alog.slice(0, 60); store.set('alog', alog);
@@ -1260,7 +1288,9 @@ function openAlerts() {
   const draft = { sym: 'both', tf: '15m', conds: [{ t: 'sweep_choch', p: {} }], every: true, name: '' };
   let qsym = 'both';
   const html = `${MP ? `<div class="sw-row" style="background:var(--p2);border:1px solid var(--gold);border-radius:10px;padding:10px 12px"><span><b>24/7 alerts</b><small>App band ho tab bhi notification aayega</small></span><span class="tg${S.bg24 ? ' on' : ''}" data-a="bg" role="switch" tabindex="0"></span></div>` : ''}<div class="sw-row"><span>Phone notifications<small>Alert aaye to notification + vibration</small></span><span class="tg${S.sig.notify ? ' on' : ''}" data-a="notify" role="switch" tabindex="0"></span></div>
-   <div class="sw-row"><span>Sound</span><span class="tg${S.sig.sound ? ' on' : ''}" data-a="sound" role="switch" tabindex="0"></span></div>
+   <div class="sw-row"><span>Sound<small>Har type ki alag awaaz</small></span><span class="tg${S.sig.sound ? ' on' : ''}" data-a="sound" role="switch" tabindex="0"></span></div>
+   <div class="grid-add" style="grid-template-columns:repeat(3,1fr)">${[['signal', '🔔 Signal', 'BUY/SELL'], ['alert', '🛎 Alert', 'Custom + price'], ['news', '📰 News', 'USD high-impact']].map(([k, n, d]) => `<button class="chip${k === 'signal' ? ' gold' : ''}" data-snd="${k}">${n}<br><span class="note">${d} · ▶ test</span></button>`).join('')}</div>
+   ${MP ? '<p class="note">Phone pe har type ka apna notification channel hai — Android Settings → Apps → ChartX → Notifications me kisi bhi type ki sound ya vibration badal sakte ho.</p>' : ''}
    <div class="sub">Your alerts</div><div id="alist" style="display:grid;gap:8px"></div>
    <div class="sub">Quick add</div><div class="seg" id="qsym">${[['both', 'Gold + BTC'], ['XAU', 'Gold'], ['BTC', 'BTC']].map(([k, n]) => `<button data-qs="${k}" class="${k === 'both' ? 'on' : ''}">${n}</button>`).join('')}</div>
    <div class="grid-add">${PRESETS.map((p, i) => `<button class="chip${i < 3 ? ' gold' : ''}" data-pre="${i}">${p[0]}<br><span class="note">${p[1]}</span></button>`).join('')}</div>
@@ -1288,7 +1318,8 @@ function openAlerts() {
       const t = e.target.closest('button,[data-a],[data-x],[data-bev]'); if (!t) return;
       if (t.dataset.a === 'notify') { if (!S.sig.notify && LN) LN.requestPermissions().then(p => { S.sig.notify = p.display === 'granted'; save(); t.classList.toggle('on', S.sig.notify); }); else if (!S.sig.notify && 'Notification' in window) Notification.requestPermission().then(p => { S.sig.notify = p === 'granted'; save(); t.classList.toggle('on', S.sig.notify); }); else { S.sig.notify = false; save(); t.classList.remove('on'); } return; }
       if (t.dataset.a === 'bg') { const on = !S.bg24; t.classList.toggle('on', on); enableBg(on).then(() => toast(on ? '24/7 alerts on' : '24/7 alerts off', on ? 'App band hone pe bhi notification aayega' : 'Ab sirf app khula hone pe alert aayega')); return; }
-      if (t.dataset.a === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) beep(true); save(); t.classList.toggle('on', S.sig.sound); return; }
+      if (t.dataset.snd) { testSound(t.dataset.snd); return; }
+      if (t.dataset.a === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) setTimeout(() => play('signal', true), 150); save(); t.classList.toggle('on', S.sig.sound); return; }
       if (t.dataset.qs) { qsym = t.dataset.qs; el.querySelectorAll('[data-qs]').forEach(x => x.classList.toggle('on', x === t)); return; }
       if (t.dataset.pre) { const [n, tf, c] = PRESETS[+t.dataset.pre]; alerts.push(mkAlert(n, qsym, tf, c)); saveAlerts(); syncSubs(); list(); toast('Alert added', `${n} · ${symTxt(qsym)} ${tf}`); return; }
       const row = t.closest('#alist .irow');
@@ -1338,7 +1369,7 @@ function newsTick() {
     let ch = false;
     for (const g of groups) {
       const pre = g.t - S.news.before * 60, k1 = g.t + '|pre', k2 = g.t + '|now', det = g.items.map(x => `${x.title}${x.fc ? ' (f ' + x.fc + ')' : ''}`).join(', ');
-      const fire = (k, t, b) => { newsFired.add(k); ch = true; toast(t, b, 'short', 12000); if (!bgOn()) { beep(false); navigator.vibrate?.([400, 150, 400]); sysNotify(t, b); } };
+      const fire = (k, t, b) => { newsFired.add(k); ch = true; toast(t, b, 'short', 12000); if (!bgOn()) { play('news', false); navigator.vibrate?.([800]); sysNotify(t, b, 'news'); } };
       if (now >= pre && now < g.t && now - pre < 900 && !newsFired.has(k1)) fire(k1, `⚠ USD news in ${hm(g.t - now)}`, det + ' · Gold/BTC mein volatility aa sakti hai');
       if (now >= g.t && now - g.t < 600 && !newsFired.has(k2)) fire(k2, '⚡ USD news out now', det);
     }

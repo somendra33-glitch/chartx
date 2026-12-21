@@ -10,7 +10,9 @@
   const st = {}; let busy = false;
   const parse = j => j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
   async function get(u, s, tf, limit) {
-    const r = await fetch(`${u}?symbol=${s}&interval=${tf}&limit=${limit}`, { cache: 'no-store' });
+    // timeout: a hung request would keep `busy` set and stop every alert
+    const c = new AbortController(), to = setTimeout(() => c.abort(), 10000);
+    let r; try { r = await fetch(`${u}?symbol=${s}&interval=${tf}&limit=${limit}`, { cache: 'no-store', signal: c.signal }); } finally { clearTimeout(to); }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return parse(await r.json());
   }
@@ -26,7 +28,7 @@
     if (Date.now() - newsAt < 30 * 60e3 && news.length) return;
     let txt = '';
     try { if (window.CXN && CXN.http) txt = CXN.http(FF); } catch (e) { }
-    if (!txt) { try { const r = await fetch(PAGES + '?t=' + Math.floor(Date.now() / 6e5), { cache: 'no-store' }); if (r.ok) txt = await r.text(); } catch (e) { } }
+    if (!txt) { try { const r = await fetch(PAGES + '?t=' + Math.floor(Date.now() / 6e5), { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined }); if (r.ok) txt = await r.text(); } catch (e) { } }
     try { const d = JSON.parse(txt); if (Array.isArray(d) && d.length) { news = d.map(x => ({ t: Date.parse(x.date) / 1000, title: x.title, cur: x.country, imp: x.impact, fc: x.forecast })).filter(x => isFinite(x.t)); newsAt = Date.now(); } } catch (e) { }
   }
   function newsCheck(p) {
@@ -36,8 +38,8 @@
       const pre = t - (p.before || 15) * 60, k1 = t + 'pre', k2 = t + 'now';
       if (!newsInit) { if (now >= pre) fired.add(k1); if (now >= t) fired.add(k2); continue; }
       const det = g[t].map(x => x.title + (x.fc ? ' (f ' + x.fc + ')' : '')).join(', ');
-      if (now >= pre && now < t && !fired.has(k1)) { fired.add(k1); CXN.notify('⚠ USD news in ' + Math.max(1, Math.round((t - now) / 60)) + ' min', det + ' · Gold/BTC volatility'); }
-      if (now >= t && now - t < 600 && !fired.has(k2)) { fired.add(k2); CXN.notify('⚡ USD news out now', det); }
+      if (now >= pre && now < t && !fired.has(k1)) { fired.add(k1); NOTE('news', '⚠ USD news in ' + Math.max(1, Math.round((t - now) / 60)) + ' min', det + ' · Gold/BTC volatility'); }
+      if (now >= t && now - t < 600 && !fired.has(k2)) { fired.add(k2); NOTE('news', '⚡ USD news out now', det); }
     }
     newsInit = true;
   }
@@ -49,8 +51,10 @@
     if (!s) return;
     const bar = m.bars[i], k = sym + '|' + tf + '|' + bar.time, dpp = NAME[sym][1];
     CXN.log(JSON.stringify({ t: Date.now(), bt: bar.time, name: 'fwd', sym, tf, fwd: { k, sym, tf, t: bar.time, dir: s.dir, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, risk: s.risk, grade: s.grade, rr1: sg.rr1, rr2: sg.rr2 } }));
-    CXN.notify((s.dir > 0 ? '▲ BUY ' : '▼ SELL ') + NAME[sym][0] + ' ' + tf + ' · ' + s.grade, 'Entry ' + fmt(s.entry, dpp) + ' · SL ' + fmt(s.sl, dpp) + ' · TP1 ' + fmt(s.tp1, dpp) + ' · TP2 ' + fmt(s.tp2, dpp));
+    NOTE('signal', (s.dir > 0 ? '▲ BUY ' : '▼ SELL ') + NAME[sym][0] + ' ' + tf + ' · ' + s.grade, 'Entry ' + fmt(s.entry, dpp) + ' · SL ' + fmt(s.sl, dpp) + ' · TP1 ' + fmt(s.tp1, dpp) + ' · TP2 ' + fmt(s.tp2, dpp));
   }
+  // each kind has its own Android channel, so its own sound
+  const NOTE = (kind, t, b) => { if (CXN.notifyK) CXN.notifyK(kind, t, b); else CXN.notify(t, b); };
   const fmt = (p, d) => Number(p).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
   function evaluate(sym, tf, m, i, alerts, len) {
     const c = CX.actx(m.bars.slice(0, i + 1), 0, len), bar = m.bars[i];
@@ -60,7 +64,7 @@
       if (!res) continue;
       const arrow = res.dir > 0 ? '▲ ' : res.dir < 0 ? '▼ ' : '';
       const title = `${arrow}${a.name} · ${NAME[sym][0]} ${tf}`, body = (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, NAME[sym][1]);
-      CXN.notify(title, body);
+      NOTE(a.conds.some(c => c.t === 'signal') ? 'signal' : 'alert', title, body);
       CXN.log(JSON.stringify({ t: Date.now(), bt: bar.time, name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close }));
       if (!a.every) { a.on = false; CXN.disable(a.id); }
     }

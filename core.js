@@ -215,6 +215,34 @@ function analyze(b, len) {
   return { score, ema: emaS, bias, st: sd, rsi: rv, atr: at[i], atrPct: at[i] / px * 100, atrAvg: sma(at.map(x => x ?? 0), 50)[i], px, smc, lastBrk, e50: e50[i], e200: e200[i] };
 }
 
+/* ---------- fixed setups under live paper test. Rules are frozen: changing them makes the record meaningless ---------- */
+const PAPER_START = Date.UTC(2026, 11, 25, 16) / 1000;
+const trendUp = (c, i) => c.C()[i] > c.E(200)[i] && c.E(50)[i] > c.E(200)[i], trendDn = (c, i) => c.C()[i] < c.E(200)[i] && c.E(50)[i] < c.E(200)[i];
+const SETUPS = {
+  gold_dip: { n: 'Gold 1h trend dip', sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.775, bt: 0.82, rule: 'Trend (EMA 50/200) ke saath, RSI 14 ka dip: 40 se neeche BUY, 60 se upar SELL',
+    sig(c, i) { const r = c.g('rsi14', () => rsi(c.C(), 14))[i]; return r < 40 && trendUp(c, i) ? 1 : r > 60 && trendDn(c, i) ? -1 : 0; } },
+  btc_ema5: { n: 'BTC 1h EMA 5 continuation', sym: 'BTC', tf: '1h', sl: 4, tp: 0.5, need: 0.685, bt: 0.70, rule: 'Trend (EMA 50/200) ke saath, EMA 5 touch ke baad continuation candle',
+    sig(c, i) { const r = COND.ema_pullback.f(c, i, { len: 5, dir: 'both' }); return !r ? 0 : r.dir > 0 ? (trendUp(c, i) ? 1 : 0) : (trendDn(c, i) ? -1 : 0); } },
+};
+/* Replays a setup over closed bars from bar i0: one trade at a time, stop checked before target. Risk = sl x ATR, target = tp x risk. */
+function simSetup(c, key, i0, cost, costPct) {
+  const d = SETUPS[key], b = c.b, at = c.at(), out = []; let o = null;
+  for (let i = i0; i < b.length; i++) {
+    if (o) {
+      const x = b[i], L = o.dir > 0; let g = null;
+      if (L ? x.low <= o.sl : x.high >= o.sl) { const f = L ? Math.min(o.sl, x.open) : Math.max(o.sl, x.open); g = (f - o.entry) * o.dir / o.risk; o.exit = 'SL'; }
+      else if (L ? x.high >= o.tp : x.low <= o.tp) { g = d.tp; o.exit = 'TP'; }
+      if (g != null) { o.exitIdx = i; o.costR = ((cost || 0) + o.entry * (costPct || 0) / 100) / o.risk; o.R = g - o.costR; o = null; }
+      continue;
+    }
+    const dir = at[i] ? d.sig(c, i) : 0; if (!dir) continue;
+    const e = b[i].close, risk = d.sl * at[i];
+    o = { idx: i, t: b[i].time - (c.tz || 0), dir, entry: e, risk, sl: e - dir * risk, tp: e + dir * risk * d.tp, exit: null, R: null }; out.push(o);
+  }
+  return out;
+}
+const paperIdx = (b, tz, warm) => { const k = b.findIndex(x => x.time - (tz || 0) >= PAPER_START); return k < 0 ? b.length : Math.max(warm, k); };
+
 /* ---------- alert conditions: each returns false or { dir, msg } for closed bar i ---------- */
 function actx(b, tz, len) {
   const m = {}, g = (k, f) => (k in m ? m[k] : (m[k] = f()));
@@ -262,6 +290,10 @@ const COND = {
     const rank = { 'A+': 4, A: 3, B: 2, C: 1 }; if (rank[s.grade] < rank[p.grade]) return false;
     if (typeof window !== 'undefined' && window.CX_ROLE === 'admin') return { dir: s.dir, sig: { dir: s.dir, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, risk: s.risk, grade: s.grade, score: s.score }, msg: `${s.grade} ${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp2)}` };
     return { dir: s.dir, msg: `${s.dir > 0 ? 'Bullish' : 'Bearish'} confluence ${s.score} · ${s.reasons.slice(0, 3).join(', ')}` }; } },
+  setup: { n: 'Paper-test setup', admin: true, p: { setup: 'gold_dip' }, f(c, i, p) {
+    if (!SETUPS[p.setup]) return false;
+    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400))).find(x => x.idx === i); if (!s) return false;
+    return { dir: s.dir, msg: `${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp)}` }; } },
   trend: { n: 'Filter: trend', filter: true, p: { dir: 'up' }, f(c, i, p) { const C = c.C(), a = c.E(50), b = c.E(200); if (b[i] == null) return false; const d = C[i] > b[i] && a[i] > b[i] ? 1 : C[i] < b[i] && a[i] < b[i] ? -1 : 0; return d && okDir(p, d) ? { dir: d, msg: `Trend ${d > 0 ? 'up' : 'down'} (EMA 50/200)` } : false; } },
   pd: { n: 'Filter: premium / discount', filter: true, p: { zone: 'discount' }, f(c, i, p) { const r = c.smc().range; if (!r) return false; const pct = (c.b[i].close - r.lo) / ((r.hi - r.lo) || 1); const ok = p.zone === 'discount' ? pct < 0.5 : pct > 0.5; return ok ? { dir: 0, msg: `In ${p.zone} (${(pct * 100).toFixed(0)}% of range)` } : false; } },
   session: { n: 'Filter: session', filter: true, p: { s: 'london_ny' }, f(c, i, p) { const h = ((((c.b[i].time - c.tz) % 86400) + 86400) % 86400) / 3600; const L = h >= 7 && h < 16, N = h >= 13 && h < 22, A = h < 8; const ok = p.s === 'london_ny' ? (L || N) : p.s === 'london' ? L : p.s === 'ny' ? N : A; return ok ? { dir: 0, msg: '' } : false; } },
@@ -286,5 +318,5 @@ function vprofile(b, i0, i1, rows) {
   while (acc < tot * 0.7 && (a > 0 || z < rows - 1)) { const dn = a > 0 ? bins[a - 1].v : -1, upv = z < rows - 1 ? bins[z + 1].v : -1; if (upv >= dn) acc += bins[++z].v; else acc += bins[--a].v; }
   return { bins, poc, max: bins[poc].v, vah: bins[z].hi, val: bins[a].lo, pocPx: (bins[poc].lo + bins[poc].hi) / 2 };
 }
-window.CX = { vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, tradeStats, isPH, isPL, analyze };
+window.CX = { SETUPS, PAPER_START, simSetup, paperIdx, vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, tradeStats, isPH, isPL, analyze };
 })();

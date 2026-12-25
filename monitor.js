@@ -64,7 +64,7 @@
       if (!res) continue;
       const arrow = res.dir > 0 ? '▲ ' : res.dir < 0 ? '▼ ' : '';
       const title = `${arrow}${a.name} · ${NAME[sym][0]} ${tf}`, body = (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, NAME[sym][1]);
-      NOTE(a.conds.some(c => c.t === 'signal') ? 'signal' : 'alert', title, body);
+      NOTE(a.conds.some(c => c.t === 'signal' || c.t === 'setup') ? 'signal' : 'alert', title, body);
       CXN.log(JSON.stringify({ t: Date.now(), bt: bar.time, name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close }));
       if (!a.every) { a.on = false; CXN.disable(a.id); }
     }

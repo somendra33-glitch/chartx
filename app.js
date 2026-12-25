@@ -1178,6 +1178,7 @@ function toast(t, b, cls = '', ms = 4200) {
 }
 
 /* ---------- condition alerts ---------- */
+const SETUP_PRE = Object.entries(CX.SETUPS).map(([k, d]) => [d.n, d.tf, [{ t: 'setup', p: { setup: k } }], d.sym]);
 const PRESETS = [
   ['Liquidity sweep → CHoCH', '15m', [{ t: 'sweep_choch', p: {} }]],
   ['Price × EMA 5', '1h', [{ t: 'ema_cross', p: { len: 5 } }]],
@@ -1195,10 +1196,13 @@ const PRESETS = [
   ['Supertrend flip', '1h', [{ t: 'st_flip', p: {} }]],
   ['MACD cross', '1h', [{ t: 'macd', p: {} }]],
   ['Bull CHoCH in discount + trend up', '15m', [{ t: 'structure', p: { type: 'CHoCH', dir: 'up' } }, { t: 'pd', p: { zone: 'discount' } }, { t: 'trend', p: { dir: 'up' } }]],
+  ...(ADMIN ? SETUP_PRE : []),
 ];
 const mkAlert = (name, sym, tf, conds) => ({ id: uid(), name, sym, tf, conds: JSON.parse(JSON.stringify(conds)), on: true, every: true });
 let alerts = store.get('alerts', null);
 if (!alerts) alerts = PRESETS.slice(0, 3).map(([n, tf, c]) => mkAlert(n, 'both', tf, c));
+// the two paper-test setups are added once for admin; deleting them afterwards sticks
+if (ADMIN && !store.get('setups1', 0)) { for (const [n, tf, c, sy] of SETUP_PRE) alerts.push(mkAlert(n, sy, tf, c)); store.set('alerts', alerts); store.set('setups1', 1); }
 let alog = store.get('alog', []);
 const saveAlerts = () => { store.set('alerts', alerts); syncBg(); };
 const MP = NATIVE ? window.Capacitor?.Plugins?.Monitor : null;
@@ -1269,15 +1273,15 @@ function fireAlert(a, sym, tf, res, bar) {
   const title = `${arrow}${a.name} · ${SYMS[sym].name} ${tf}`, body = (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, SYMS[sym].dp);
   toast(title, body, res.dir > 0 ? 'long' : res.dir < 0 ? 'short' : '', 9000);
   // with 24/7 on, the background service sends the phone notification, so don't send a second one
-  if (!bgOn()) { const kind = a.conds?.some(c => c.t === 'signal') ? 'signal' : 'alert'; play(kind, res.dir >= 0); navigator.vibrate?.(kind === 'signal' ? [500, 150, 500, 150, 500] : [300, 120, 300]); sysNotify(title, body, kind); }
+  if (!bgOn()) { const kind = a.conds?.some(c => c.t === 'signal' || c.t === 'setup') ? 'signal' : 'alert'; play(kind, res.dir >= 0); navigator.vibrate?.(kind === 'signal' ? [500, 150, 500, 150, 500] : [300, 120, 300]); sysNotify(title, body, kind); }
   const l = { t: Date.now(), bt: bar.time - TZ, name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close };
   if (alog.some(x => logKey(x) === logKey(l))) return;
   alog.unshift(l); alog = alog.slice(0, 60); store.set('alog', alog);
   if ($('#alog')) renderAlog();
 }
-const OPTS = { dir: [['both', 'Both'], ['up', 'Bullish / up'], ['down', 'Bearish / down']], type: [['any', 'Any'], ['BOS', 'BOS'], ['CHoCH', 'CHoCH']], grade: [['A+', 'A+ only'], ['A', 'A or better'], ['B', 'B or better']], s: [['london_ny', 'London + NY'], ['london', 'London'], ['ny', 'New York'], ['asia', 'Asia']] };
+const OPTS = { setup: Object.entries(CX.SETUPS).map(([k, d]) => [k, d.n]), dir: [['both', 'Both'], ['up', 'Bullish / up'], ['down', 'Bearish / down']], type: [['any', 'Any'], ['BOS', 'BOS'], ['CHoCH', 'CHoCH']], grade: [['A+', 'A+ only'], ['A', 'A or better'], ['B', 'B or better']], s: [['london_ny', 'London + NY'], ['london', 'London'], ['ny', 'New York'], ['asia', 'Asia']] };
 const optFor = (t, k) => k === 'zone' ? (t === 'pd' ? [['discount', 'Discount'], ['premium', 'Premium']] : [['any', 'OB or FVG'], ['OB', 'Order block'], ['FVG', 'FVG']]) : OPTS[k];
-const PLAB = { len: 'EMA', fast: 'Fast', slow: 'Slow', level: 'Level', mult: 'Mult', win: 'Within bars', dir: 'Direction', type: 'Type', zone: 'Zone', grade: 'Grade', s: 'Session' };
+const PLAB = { setup: 'Setup', len: 'EMA', fast: 'Fast', slow: 'Slow', level: 'Level', mult: 'Mult', win: 'Within bars', dir: 'Direction', type: 'Type', zone: 'Zone', grade: 'Grade', s: 'Session' };
 const condTxt = q => { const d = CX.COND[q.t], p = { ...d.p, ...q.p }; const ex = Object.entries(p).filter(([k, v]) => !(k === 'dir' && v === 'both') && !(k === 'type' && v === 'any')).map(([k, v]) => (optFor(q.t, k)?.find(o => o[0] === v)?.[1]) || v).join(' '); return d.n + (ex ? ' (' + ex + ')' : ''); };
 const symTxt = x => x === 'both' ? 'Gold + BTC' : SYMS[x].label;
 function renderAlog() {
@@ -1306,7 +1310,7 @@ function openAlerts() {
       const b = el.querySelector('#builder');
       b.innerHTML = `<div class="seg">${[['both', 'Gold + BTC'], ['XAU', 'Gold'], ['BTC', 'BTC']].map(([k, n]) => `<button data-bs="${k}" class="${draft.sym === k ? 'on' : ''}">${n}</button>`).join('')}</div>
        <div class="seg" style="flex-wrap:wrap">${TFS.map(([k]) => `<button data-btf="${k}" class="${draft.tf === k ? 'on' : ''}">${k}</button>`).join('')}</div>
-       ${draft.conds.map((q, ci) => { const d = CX.COND[q.t], p = { ...d.p, ...q.p }; return `<div style="display:grid;gap:6px;border-top:1px solid var(--bd);padding-top:8px"><div style="display:flex;gap:6px;align-items:center">${ci ? '<b class="note">AND</b>' : ''}<select data-ct="${ci}" class="sel">${Object.entries(CX.COND).map(([k, v]) => `<option value="${k}"${k === q.t ? ' selected' : ''}>${v.n}</option>`).join('')}</select>${draft.conds.length > 1 ? `<button class="del" data-rc="${ci}" aria-label="Remove condition">${IC.x}</button>` : ''}</div>
+       ${draft.conds.map((q, ci) => { const d = CX.COND[q.t], p = { ...d.p, ...q.p }; return `<div style="display:grid;gap:6px;border-top:1px solid var(--bd);padding-top:8px"><div style="display:flex;gap:6px;align-items:center">${ci ? '<b class="note">AND</b>' : ''}<select data-ct="${ci}" class="sel">${Object.entries(CX.COND).filter(([, v]) => ADMIN || !v.admin).map(([k, v]) => `<option value="${k}"${k === q.t ? ' selected' : ''}>${v.n}</option>`).join('')}</select>${draft.conds.length > 1 ? `<button class="del" data-rc="${ci}" aria-label="Remove condition">${IC.x}</button>` : ''}</div>
          <div class="ps">${Object.entries(p).map(([k, v]) => { const o = optFor(q.t, k); return `<label>${PLAB[k] || k}${o ? `<select class="sel" data-cp="${ci}" data-k="${k}">${o.map(([ov, on]) => `<option value="${ov}"${ov === v ? ' selected' : ''}>${on}</option>`).join('')}</select>` : `<input type="number" data-cp="${ci}" data-k="${k}" value="${v}">`}</label>`; }).join('')}</div></div>`; }).join('')}
        <button class="chip" data-addc>+ Add condition (AND)</button>
        <div class="sw-row"><span>Repeat every time</span><span class="tg${draft.every ? ' on' : ''}" data-bev role="switch" tabindex="0"></span></div>
@@ -1321,7 +1325,7 @@ function openAlerts() {
       if (t.dataset.snd) { testSound(t.dataset.snd); return; }
       if (t.dataset.a === 'sound') { S.sig.sound = !S.sig.sound; unlockAudio(); if (S.sig.sound) setTimeout(() => play('signal', true), 150); save(); t.classList.toggle('on', S.sig.sound); return; }
       if (t.dataset.qs) { qsym = t.dataset.qs; el.querySelectorAll('[data-qs]').forEach(x => x.classList.toggle('on', x === t)); return; }
-      if (t.dataset.pre) { const [n, tf, c] = PRESETS[+t.dataset.pre]; alerts.push(mkAlert(n, qsym, tf, c)); saveAlerts(); syncSubs(); list(); toast('Alert added', `${n} · ${symTxt(qsym)} ${tf}`); return; }
+      if (t.dataset.pre) { const [n, tf, c, only] = PRESETS[+t.dataset.pre], sy = only || qsym; alerts.push(mkAlert(n, sy, tf, c)); saveAlerts(); syncSubs(); list(); toast('Alert added', `${n} · ${symTxt(sy)} ${tf}`); return; }
       const row = t.closest('#alist .irow');
       if (row && t.dataset.x) { const a = alerts.find(x => x.id === row.dataset.id); if (t.dataset.x === 'on') a.on = !a.on; else alerts = alerts.filter(x => x !== a); saveAlerts(); syncSubs(); list(); return; }
       if (t.dataset.bs) { draft.sym = t.dataset.bs; builder(); return; }
@@ -1502,9 +1506,32 @@ function fwdHtml(list) {
    <p class="note" style="margin:6px 0">${since ? `${since} se, live bante hi record hue signals. Ye repaint nahi hota — yahi asli test hai.` : 'Abhi tak koi live signal record nahi hua. Signal bante hi yahan aa jayega (24/7 on ho to app band hone pe bhi).'}</p>
    <div class="hist num">${list.slice(-15).reverse().map(r => `<div><span class="tag ${r.dir > 0 ? 'l' : 's'}">${r.sym} ${r.tf} ${r.dir > 0 ? 'BUY' : 'SELL'}</span><span>${fmt(r.entry, SYMS[r.sym].dp)} <span class="note">${new Date(r.t * 1000).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${r.news ? ' · ⚠ news' : ''}</span></span><b class="${r.R > 0 ? 'up' : r.R < 0 ? 'dn' : ''}">${r.exit ? r.exit + ' ' + (r.R >= 0 ? '+' : '') + r.R.toFixed(2) + 'R' : 'Open'}</b></div>`).join('')}</div>`;
 }
+/* Paper test: the frozen rules are replayed on real candles from PAPER_START, so nothing is missed while the app is closed */
+async function paperRun(key) {
+  const d = CX.SETUPS[key], [ex, sy] = SYMS[d.sym].src[0], mx = EX[ex].max, need = (Date.now() / 1000 - CX.PAPER_START) / 3600 + 620;
+  let B = [], end;
+  while (B.length < need) { const q = await fetchK(ex, sy, d.tf, mx, end); if (!q.length) break; B = q.filter(x => !B.length || x.time < B[0].time).concat(B); end = (q[0].time - TZ) * 1000 - 1; if (q.length < mx) break; }
+  const now = Date.now() / 1000 + TZ; B = B.filter(x => x.time + 3600 <= now);
+  const c = costCfg(d.sym); return CX.simSetup(CX.actx(B, TZ, S.smc.len), key, CX.paperIdx(B, TZ, 210), c.cost, c.costPct);
+}
+function paperHtml(key, tr) {
+  const d = CX.SETUPS[key], done = tr.filter(t => t.exit), n = done.length, w = done.filter(t => t.exit === 'TP').length, net = done.reduce((a, t) => a + t.R, 0), op = tr.find(t => !t.exit), dp = SYMS[d.sym].dp;
+  const need = n ? (1 + done.reduce((a, t) => a + t.costR, 0) / n) / (1 + d.tp) : d.need, wr = n ? w / n : 0, pc = v => (v * 100).toFixed(0) + '%';
+  const [cl, head, txt] = n < 50 ? ['warn', `${n}/50 trades`, 'Abhi faisla karna jaldi hai. Kam se kam 50 trades hone do.'] : wr > need && net > 0 ? ['good', `${n} trades · abhi tak plus`, 'Win rate zaroori had se upar hai. 100 trades tak dekhte raho.'] : ['bad', `${n} trades · fail ho raha hai`, 'Win rate zaroori had se neeche hai. Isme real paisa mat lagao.'];
+  let eq = 0; const curve = [0, ...done.map(t => eq += t.R)];
+  return `<div class="irow" data-paper="${key}"><div class="t"><span>${d.n}</span><span class="note">SL ${d.sl}×ATR · TP ${d.tp}R</span></div><div class="note">${d.rule}</div>
+   <div class="verdict ${cl}"><b>${head}</b><span>${txt}</span></div>
+   <div class="stats num"><div class="stat"><span>Win rate</span><b>${n ? pc(wr) : '—'}</b></div><div class="stat"><span>Zaroori win rate</span><b>${(need * 100).toFixed(1)}%</b></div>
+   <div class="stat"><span>Net (cost ke baad)</span><b class="${net >= 0 ? 'up' : 'dn'}">${n ? (net >= 0 ? '+' : '') + net.toFixed(2) + 'R' : '—'}</b></div><div class="stat"><span>Backtest win rate</span><b>~${pc(d.bt)}</b></div></div>
+   ${op ? `<div class="note num"><b class="${op.dir > 0 ? 'up' : 'dn'}">${op.dir > 0 ? 'BUY' : 'SELL'} open</b> · entry ${fmt(op.entry, dp)} · SL ${fmt(op.sl, dp)} · TP ${fmt(op.tp, dp)}</div>` : '<div class="note">Abhi koi trade open nahi.</div>'}
+   ${n > 1 ? spark(curve) : ''}
+   <div class="hist num">${done.slice(-8).reverse().map(t => `<div><span class="tag ${t.dir > 0 ? 'l' : 's'}">${t.dir > 0 ? 'BUY' : 'SELL'}</span><span>${fmt(t.entry, dp)} <span class="note">${new Date(t.t * 1000).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></span><b class="${t.R > 0 ? 'up' : 'dn'}">${t.exit} ${(t.R >= 0 ? '+' : '') + t.R.toFixed(2)}R</b></div>`).join('')}</div></div>`;
+}
 function openLab() {
   const L = { sym: S.sym, tf: ['5m', '15m', '1h', '4h'].includes(S.tf) ? S.tf : '15m' };
-  const html = `<div class="seg">${Object.keys(SYMS).map(k => `<button data-ls="${k}" class="${k === L.sym ? 'on' : ''}">${SYMS[k].label}</button>`).join('')}</div>
+  const html = `<div class="sub">Live paper test · nakli paisa</div><div id="paper" style="display:grid;gap:8px"><div class="empty">Loading…</div></div>
+   <p class="note" style="margin:6px 0">${new Date(CX.PAPER_START * 1000).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' })} se asli candles pe chal raha hai. App band ho tab bhi koi trade miss nahi hota.</p>
+   <div class="sub">ChartX signal backtest</div><div class="seg">${Object.keys(SYMS).map(k => `<button data-ls="${k}" class="${k === L.sym ? 'on' : ''}">${SYMS[k].label}</button>`).join('')}</div>
    <div class="seg">${['5m', '15m', '1h', '4h'].map(k => `<button data-lt="${k}" class="${k === L.tf ? 'on' : ''}">${k}</button>`).join('')}</div>
    <div class="ps rk"><label>Gold cost / trade ($ per oz)<input type="number" step="0.05" min="0" id="cxau" value="${S.cost.xau}"></label><label>BTC cost / trade (%)<input type="number" step="0.01" min="0" id="cbtc" value="${S.cost.btc}"></label></div>
    <p class="note" style="margin:4px 0 10px">Cost = spread + commission + slippage (aane-jaane ka total). Apne broker ke hisaab se daalo.</p>
@@ -1542,14 +1569,15 @@ function openLab() {
        <div class="sub">Sensitivity compare</div><div class="hist num">${sens.map(([v, s]) => row(['', '', 'Aggressive (2)', 'Balanced (3)', 'Strict (4)'][v], s)).join('')}</div>
        <p class="note">Same data pe sabse achha number chun lena = overfitting. Wahi setting rakho jo dono halves aur forward record mein bhi tike.</p>`;
     };
-    keys(); fw(); go(); fwdRefresh().then(fw);
+    const paper = async () => { const h = await Promise.all(Object.keys(CX.SETUPS).map(k => paperRun(k).then(t => paperHtml(k, t)).catch(() => `<div class="empty">${CX.SETUPS[k].n}: data load nahi hua. Internet check karo.</div>`))); const p = el.querySelector('#paper'); if (p) p.innerHTML = h.join(''); };
+    keys(); fw(); go(); paper(); fwdRefresh().then(fw);
     el.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.ls) { L.sym = b.dataset.ls; el.querySelectorAll('[data-ls]').forEach(x => x.classList.toggle('on', x === b)); go(); }
       if (b.dataset.lt) { L.tf = b.dataset.lt; el.querySelectorAll('[data-lt]').forEach(x => x.classList.toggle('on', x === b)); go(); }
       if (b.dataset.fk) { const k = b.dataset.fk, a = new Set(S.fwdKeys || []); a.has(k) ? a.delete(k) : a.add(k); S.fwdKeys = [...a]; save(); syncBg(); keys(); }
     });
-    el.addEventListener('change', e => { if (e.target.id === 'cxau' || e.target.id === 'cbtc') { S.cost[e.target.id === 'cxau' ? 'xau' : 'btc'] = Math.max(0, +e.target.value || 0); save(); syncBg(); runAll(false); go(); } });
+    el.addEventListener('change', e => { if (e.target.id === 'cxau' || e.target.id === 'cbtc') { S.cost[e.target.id === 'cxau' ? 'xau' : 'btc'] = Math.max(0, +e.target.value || 0); save(); syncBg(); runAll(false); go(); paper(); } });
   });
 }
 

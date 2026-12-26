@@ -1203,6 +1203,7 @@ let alerts = store.get('alerts', null);
 if (!alerts) alerts = PRESETS.slice(0, 3).map(([n, tf, c]) => mkAlert(n, 'both', tf, c));
 // the two paper-test setups are added once for admin; deleting them afterwards sticks
 for (const [flag, htf] of [['setups1', false], ['setups2', true]]) if (ADMIN && !store.get(flag, 0)) { for (const [n, tf, c, sy] of SETUP_PRE) if (CX.needsHtf({ conds: c }) === htf) alerts.push(mkAlert(n, sy, tf, c)); store.set('alerts', alerts); store.set(flag, 1); }
+if (ADMIN && !store.get('setups3', 0)) { for (const [n, tf, c, sy] of SETUP_PRE) if (c[0].p.setup === 'gold_ride' && !alerts.some(a => a.name === n)) alerts.push(mkAlert(n, sy, tf, c)); store.set('alerts', alerts); store.set('setups3', 1); }
 let alog = store.get('alog', []);
 const saveAlerts = () => { store.set('alerts', alerts); syncBg(); };
 const MP = NATIVE ? window.Capacitor?.Plugins?.Monitor : null;

@@ -235,6 +235,12 @@ const aplus = (n, sym, tf, sl, tp, need, bt, warn) => ({ n, sym, tf, sl, tp, nee
   why: (c, i) => c.g('aplus').get(i).reasons.join(', ') });
 const needsHtf = a => a.conds.some(q => q.t === 'setup' && SETUPS[(q.p || {}).setup] && SETUPS[(q.p || {}).setup].htf);
 const SETUPS = {
+  /* Always in the trend: a new trade as soon as the last one ends. Which bar comes next depends on where the replay began,
+     so alerts restart it on a fixed time grid (chain) instead of at the edge of the loaded window. */
+  gold_ride: { n: 'Gold 1h Trend Rider', sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.77, bt: 0.82, start: Date.UTC(2026, 11, 26, 12) / 1000, htf: true, chain: 250,
+    rule: '1h aur 4h trend (EMA 50/200) same direction mein ho, to trend ki taraf entry. Ek time pe ek hi trade.',
+    sig(c, i) { const d = trendUp(c, i) ? 1 : trendDn(c, i) ? -1 : 0; return d && htfTrend(c, '4h', c.b[i].time + 3600) === d ? d : 0; },
+    why: (c, i) => `1h aur 4h dono trend ${trendUp(c, i) ? 'upar' : 'neeche'}` },
   ap_xau15: aplus('A+ Gold 15m', 'XAU', '15m', 6, 0.5, 0.68, 0.77, ''),
   ap_xau5: aplus('A+ Gold 5m', 'XAU', '5m', 4, 0.3, 0.82, 0.84, 'Backtest mein munafa lagbhag zero tha.'),
   ap_btc15: aplus('A+ BTC 15m', 'BTC', '15m', 6, 0.5, 0.70, 0.65, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
@@ -262,6 +268,7 @@ function simSetup(c, key, i0, cost, costPct) {
   }
   return out;
 }
+const chainStart = (d, t) => { if (!d.chain) return d.start; const g = d.chain * 3600; return Math.max(d.start, (Math.floor(t / g) - 1) * g); };
 const paperIdx = (b, tz, warm, start) => { const k = b.findIndex(x => x.time - (tz || 0) >= (start || PAPER_START)); return k < 0 ? b.length : Math.max(warm, k); };
 
 /* ---------- alert conditions: each returns false or { dir, msg } for closed bar i ---------- */
@@ -313,7 +320,7 @@ const COND = {
     return { dir: s.dir, msg: `${s.dir > 0 ? 'Bullish' : 'Bearish'} confluence ${s.score} · ${s.reasons.slice(0, 3).join(', ')}` }; } },
   setup: { n: 'Paper-test setup', admin: true, p: { setup: 'gold_dip' }, f(c, i, p) {
     if (!SETUPS[p.setup]) return false;
-    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400, SETUPS[p.setup].start))).find(x => x.idx === i || (SETUPS[p.setup].htf && x.exitIdx === i)); if (!s) return false;
+    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400, chainStart(SETUPS[p.setup], c.b[i].time - (c.tz || 0))))).find(x => x.idx === i || (SETUPS[p.setup].htf && x.exitIdx === i)); if (!s) return false;
     const D = SETUPS[p.setup], side = s.dir > 0 ? 'BUY' : 'SELL';
     if (s.idx !== i) return { dir: 0, msg: `PAPER ${side} khatam: ${s.exit === 'TP' ? 'TP laga ✅' : 'SL laga ❌'} · entry ${f2(s.entry)}` };
     return { dir: s.dir, msg: `${D.htf ? 'PAPER ' : ''}${side} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp)}${D.why ? ' · Kyun: ' + D.why(c, i) : ''}` }; } },

@@ -218,7 +218,28 @@ function analyze(b, len) {
 /* ---------- fixed setups under live paper test. Rules are frozen: changing them makes the record meaningless ---------- */
 const PAPER_START = Date.UTC(2026, 11, 25, 16) / 1000;
 const trendUp = (c, i) => c.C()[i] > c.E(200)[i] && c.E(50)[i] > c.E(200)[i], trendDn = (c, i) => c.C()[i] < c.E(200)[i] && c.E(50)[i] < c.E(200)[i];
+/* Trend on a higher timeframe, read from its last candle closed by time t. c.htf = { '1h': bars, '4h': bars } is attached by the caller. */
+function htfTrend(c, tf, t) {
+  const b = c.htf && c.htf[tf]; if (!b || b.length < 210) return 0;
+  const sec = tf === '4h' ? 14400 : 3600, d = c.g('htf' + tf, () => { const C = cl(b), a = ema(C, 50), e = ema(C, 200); return C.map((x, i) => e[i] == null ? 0 : x > e[i] && a[i] > e[i] ? 1 : x < e[i] && a[i] < e[i] ? -1 : 0); });
+  let lo = 0, hi = b.length; while (lo < hi) { const m = (lo + hi) >> 1; if (b[m].time + sec <= t) lo = m + 1; else hi = m; }
+  return lo ? d[lo - 1] : 0;
+}
+/* A+ filtered: score 5+, 1h and 4h trend agree, signal candle body under 1 ATR */
+const APLUS_START = Date.UTC(2026, 11, 26, 12) / 1000, TFS_SEC = { '1m': 60, '5m': 300, '15m': 900 };
+const aplus = (n, sym, tf, sl, tp, need, bt, warn) => ({ n, sym, tf, sl, tp, need, bt, warn, start: APLUS_START, htf: true, rule: 'A+ signal + 1h aur 4h trend same direction + candle 1 ATR se chhoti',
+  sig(c, i) {
+    const s = c.g('aplus', () => new Map(runEngine(c.b, { sens: 5, rr1: 1.5, rr2: 3, len: 5, allClosed: true, noBlock: true }).sigs.map(x => [x.idx, x]))).get(i); if (!s) return 0;
+    const x = c.b[i], t = x.time + TFS_SEC[tf]; if (Math.abs(x.close - x.open) >= c.at()[i]) return 0;
+    return htfTrend(c, '1h', t) === s.dir && htfTrend(c, '4h', t) === s.dir ? s.dir : 0; },
+  why: (c, i) => c.g('aplus').get(i).reasons.join(', ') });
+const needsHtf = a => a.conds.some(q => q.t === 'setup' && SETUPS[(q.p || {}).setup] && SETUPS[(q.p || {}).setup].htf);
 const SETUPS = {
+  ap_xau15: aplus('A+ Gold 15m', 'XAU', '15m', 6, 0.5, 0.68, 0.77, ''),
+  ap_xau5: aplus('A+ Gold 5m', 'XAU', '5m', 4, 0.3, 0.82, 0.84, 'Backtest mein munafa lagbhag zero tha.'),
+  ap_btc15: aplus('A+ BTC 15m', 'BTC', '15m', 6, 0.5, 0.70, 0.65, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
+  ap_xau1: aplus('A+ Gold 1m', 'XAU', '1m', 4, 0.2, 0.92, 0.77, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
+  ap_btc1: aplus('A+ BTC 1m', 'BTC', '1m', 4, 0.2, 1.2, 0.83, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
   gold_dip: { n: 'Gold 1h trend dip', sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.775, bt: 0.82, rule: 'Trend (EMA 50/200) ke saath, RSI 14 ka dip: 40 se neeche BUY, 60 se upar SELL',
     sig(c, i) { const r = c.g('rsi14', () => rsi(c.C(), 14))[i]; return r < 40 && trendUp(c, i) ? 1 : r > 60 && trendDn(c, i) ? -1 : 0; } },
   btc_ema5: { n: 'BTC 1h EMA 5 continuation', sym: 'BTC', tf: '1h', sl: 4, tp: 0.5, need: 0.685, bt: 0.70, rule: 'Trend (EMA 50/200) ke saath, EMA 5 touch ke baad continuation candle',
@@ -241,7 +262,7 @@ function simSetup(c, key, i0, cost, costPct) {
   }
   return out;
 }
-const paperIdx = (b, tz, warm) => { const k = b.findIndex(x => x.time - (tz || 0) >= PAPER_START); return k < 0 ? b.length : Math.max(warm, k); };
+const paperIdx = (b, tz, warm, start) => { const k = b.findIndex(x => x.time - (tz || 0) >= (start || PAPER_START)); return k < 0 ? b.length : Math.max(warm, k); };
 
 /* ---------- alert conditions: each returns false or { dir, msg } for closed bar i ---------- */
 function actx(b, tz, len) {
@@ -292,8 +313,10 @@ const COND = {
     return { dir: s.dir, msg: `${s.dir > 0 ? 'Bullish' : 'Bearish'} confluence ${s.score} · ${s.reasons.slice(0, 3).join(', ')}` }; } },
   setup: { n: 'Paper-test setup', admin: true, p: { setup: 'gold_dip' }, f(c, i, p) {
     if (!SETUPS[p.setup]) return false;
-    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400))).find(x => x.idx === i); if (!s) return false;
-    return { dir: s.dir, msg: `${s.dir > 0 ? 'BUY' : 'SELL'} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp)}` }; } },
+    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400, SETUPS[p.setup].start))).find(x => x.idx === i || (SETUPS[p.setup].htf && x.exitIdx === i)); if (!s) return false;
+    const D = SETUPS[p.setup], side = s.dir > 0 ? 'BUY' : 'SELL';
+    if (s.idx !== i) return { dir: 0, msg: `PAPER ${side} khatam: ${s.exit === 'TP' ? 'TP laga ✅' : 'SL laga ❌'} · entry ${f2(s.entry)}` };
+    return { dir: s.dir, msg: `${D.htf ? 'PAPER ' : ''}${side} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp)}${D.why ? ' · Kyun: ' + D.why(c, i) : ''}` }; } },
   trend: { n: 'Filter: trend', filter: true, p: { dir: 'up' }, f(c, i, p) { const C = c.C(), a = c.E(50), b = c.E(200); if (b[i] == null) return false; const d = C[i] > b[i] && a[i] > b[i] ? 1 : C[i] < b[i] && a[i] < b[i] ? -1 : 0; return d && okDir(p, d) ? { dir: d, msg: `Trend ${d > 0 ? 'up' : 'down'} (EMA 50/200)` } : false; } },
   pd: { n: 'Filter: premium / discount', filter: true, p: { zone: 'discount' }, f(c, i, p) { const r = c.smc().range; if (!r) return false; const pct = (c.b[i].close - r.lo) / ((r.hi - r.lo) || 1); const ok = p.zone === 'discount' ? pct < 0.5 : pct > 0.5; return ok ? { dir: 0, msg: `In ${p.zone} (${(pct * 100).toFixed(0)}% of range)` } : false; } },
   session: { n: 'Filter: session', filter: true, p: { s: 'london_ny' }, f(c, i, p) { const h = ((((c.b[i].time - c.tz) % 86400) + 86400) % 86400) / 3600; const L = h >= 7 && h < 16, N = h >= 13 && h < 22, A = h < 8; const ok = p.s === 'london_ny' ? (L || N) : p.s === 'london' ? L : p.s === 'ny' ? N : A; return ok ? { dir: 0, msg: '' } : false; } },
@@ -318,5 +341,5 @@ function vprofile(b, i0, i1, rows) {
   while (acc < tot * 0.7 && (a > 0 || z < rows - 1)) { const dn = a > 0 ? bins[a - 1].v : -1, upv = z < rows - 1 ? bins[z + 1].v : -1; if (upv >= dn) acc += bins[++z].v; else acc += bins[--a].v; }
   return { bins, poc, max: bins[poc].v, vah: bins[z].hi, val: bins[a].lo, pocPx: (bins[poc].lo + bins[poc].hi) / 2 };
 }
-window.CX = { SETUPS, PAPER_START, simSetup, paperIdx, vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, tradeStats, isPH, isPL, analyze };
+window.CX = { APLUS_START, needsHtf, SETUPS, PAPER_START, simSetup, paperIdx, vprofile, COND, actx, evalAlert, sma, ema, rma, rsi, atr, supertrend, IND, computeSMC, srLevels, runEngine, tradeStats, isPH, isPL, analyze };
 })();

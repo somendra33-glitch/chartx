@@ -56,8 +56,14 @@
   // each kind has its own Android channel, so its own sound
   const NOTE = (kind, t, b) => { if (CXN.notifyK) CXN.notifyK(kind, t, b); else CXN.notify(t, b); };
   const fmt = (p, d) => Number(p).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  // 1h and 4h candles for setups that filter by the higher-timeframe trend; reloaded once an hour
+  const hb = {};
+  async function htfLoad(sym) {
+    const hr = Math.floor(Date.now() / 3600e3); if (hb[sym] && hb[sym].hr === hr) return;
+    try { const [a, b] = await Promise.all([full(sym, '1h'), full(sym, '4h')]); hb[sym] = { hr, b: { '1h': a.bars, '4h': b.bars } }; } catch (e) { }
+  }
   function evaluate(sym, tf, m, i, alerts, len) {
-    const c = CX.actx(m.bars.slice(0, i + 1), 0, len), bar = m.bars[i];
+    const c = CX.actx(m.bars.slice(0, i + 1), 0, len), bar = m.bars[i]; c.htf = hb[sym] && hb[sym].b;
     for (const a of alerts) {
       if (a.tf !== tf || !(a.sym === 'both' || a.sym === sym)) continue;
       let res = false; try { res = CX.evalAlert(c, i, a.conds); } catch (e) { res = false; }
@@ -79,6 +85,7 @@
       const alerts = (cfg.alerts || []).filter(a => a.on), keys = new Set(fk);
       for (const a of alerts) for (const s of (a.sym === 'both' ? ['XAU', 'BTC'] : [a.sym])) keys.add(s + '|' + a.tf);
       for (const k of Object.keys(st)) if (!keys.has(k)) delete st[k];
+      for (const s of new Set(alerts.filter(CX.needsHtf).map(a => a.sym))) await htfLoad(s);
       const now = Date.now() / 1000;
       for (const k of keys) {
         const [sym, tf] = k.split('|'), sec = TFS[tf]; let m = st[k];

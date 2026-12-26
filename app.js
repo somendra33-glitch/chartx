@@ -1178,7 +1178,7 @@ function toast(t, b, cls = '', ms = 4200) {
 }
 
 /* ---------- condition alerts ---------- */
-const SETUP_PRE = Object.entries(CX.SETUPS).map(([k, d]) => [d.n, d.tf, [{ t: 'setup', p: { setup: k } }], d.sym]);
+const SETUP_PRE = Object.entries(CX.SETUPS).map(([k, d]) => [d.n + (d.htf ? ' (paper)' : ''), d.tf, [{ t: 'setup', p: { setup: k } }], d.sym]);
 const PRESETS = [
   ['Liquidity sweep → CHoCH', '15m', [{ t: 'sweep_choch', p: {} }]],
   ['Price × EMA 5', '1h', [{ t: 'ema_cross', p: { len: 5 } }]],
@@ -1202,7 +1202,7 @@ const mkAlert = (name, sym, tf, conds) => ({ id: uid(), name, sym, tf, conds: JS
 let alerts = store.get('alerts', null);
 if (!alerts) alerts = PRESETS.slice(0, 3).map(([n, tf, c]) => mkAlert(n, 'both', tf, c));
 // the two paper-test setups are added once for admin; deleting them afterwards sticks
-if (ADMIN && !store.get('setups1', 0)) { for (const [n, tf, c, sy] of SETUP_PRE) alerts.push(mkAlert(n, sy, tf, c)); store.set('alerts', alerts); store.set('setups1', 1); }
+for (const [flag, htf] of [['setups1', false], ['setups2', true]]) if (ADMIN && !store.get(flag, 0)) { for (const [n, tf, c, sy] of SETUP_PRE) if (CX.needsHtf({ conds: c }) === htf) alerts.push(mkAlert(n, sy, tf, c)); store.set('alerts', alerts); store.set(flag, 1); }
 let alog = store.get('alog', []);
 const saveAlerts = () => { store.set('alerts', alerts); syncBg(); };
 const MP = NATIVE ? window.Capacitor?.Plugins?.Monitor : null;
@@ -1256,14 +1256,23 @@ function monKline(sym, m) {
   else return;
   if (k.x && b.time > st.lastEval) { st.lastEval = b.time; runAlerts(sym, k.i, B.length - 1); }
 }
-function runAlerts(sym, tf, i) {
+// 1h and 4h candles for setups that filter by the higher-timeframe trend; reloaded once an hour
+const htfC = {};
+async function htfLoad(sym) {
+  const hr = Math.floor(Date.now() / 3600e3); if (htfC[sym]?.hr === hr) return htfC[sym].b;
+  try { const [ex, sy] = symSrc[sym], [a, b] = await Promise.all(['1h', '4h'].map(t => fetchK(ex, sy, t, 1000))); htfC[sym] = { hr, b: { '1h': a, '4h': b } }; } catch (e) { }
+  return htfC[sym]?.b;
+}
+async function runAlerts(sym, tf, i) {
   const st = mon[sym + '|' + tf]; if (!st) return;
   const c = CX.actx(st.bars.slice(0, i + 1), TZ, S.smc.len); let ch = false;
+  const bar = c.b[i];
+  if (alerts.some(a => a.on && a.tf === tf && symList(a).includes(sym) && CX.needsHtf(a))) c.htf = await htfLoad(sym);
   for (const a of alerts) {
     if (!a.on || a.tf !== tf || !symList(a).includes(sym)) continue;
     let res = false; try { res = CX.evalAlert(c, i, a.conds); } catch (e) { res = false; }
     if (!res) continue;
-    fireAlert(a, sym, tf, res, st.bars[i]);
+    fireAlert(a, sym, tf, res, bar);
     if (!a.every) { a.on = false; ch = true; }
   }
   if (ch) { saveAlerts(); syncSubs(); }
@@ -1507,11 +1516,30 @@ function fwdHtml(list) {
    <div class="hist num">${list.slice(-15).reverse().map(r => `<div><span class="tag ${r.dir > 0 ? 'l' : 's'}">${r.sym} ${r.tf} ${r.dir > 0 ? 'BUY' : 'SELL'}</span><span>${fmt(r.entry, SYMS[r.sym].dp)} <span class="note">${new Date(r.t * 1000).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${r.news ? ' · ⚠ news' : ''}</span></span><b class="${r.R > 0 ? 'up' : r.R < 0 ? 'dn' : ''}">${r.exit ? r.exit + ' ' + (r.R >= 0 ? '+' : '') + r.R.toFixed(2) + 'R' : 'Open'}</b></div>`).join('')}</div>`;
 }
 /* Paper test: the frozen rules are replayed on real candles from PAPER_START, so nothing is missed while the app is closed */
+async function pageK(sym, tf, need) {
+  const [ex, sy] = SYMS[sym].src[0], mx = EX[ex].max, sec = TFSEC[tf], top = (Math.floor(Date.now() / 1000 / sec) + 1) * sec, n = Math.ceil(need / mx), parts = [];
+  // pages are cut by time, so several can load together (markets here trade 24/7, without gaps)
+  let q = 1; parts[0] = await fetchK(ex, sy, tf, mx, top * 1000 - 1);
+  const w = async () => { while (q < n) { const k = q++; parts[k] = await fetchK(ex, sy, tf, mx, (top - k * mx * sec) * 1000 - 1); } };
+  await Promise.all([w(), w(), w(), w()]);
+  const B = []; for (const x of parts.reverse().flat()) if (!B.length || x.time > B[B.length - 1].time) B.push(x);
+  const now = Date.now() / 1000 + TZ; return B.filter(x => x.time + sec <= now);
+}
+/* A+ setups run on fast candles, so finished trades are kept on the device and only new candles are replayed.
+   After a long gap (or reinstall) at most 40,000 candles are replayed: 27 days of 1m. */
+async function paperRunA(key) {
+  const d = CX.SETUPS[key], sec = TFSEC[d.tf], now = Date.now() / 1000, all = store.get('paperA', {}), rec = all[key] && all[key].start === d.start ? all[key] : { start: d.start, upto: d.start - 1, done: [] };
+  const from = Math.max(rec.upto, now - 40000 * sec), age = s => (now - from) / s;
+  const [B, h1, h4] = await Promise.all([pageK(d.sym, d.tf, age(sec) + 1300), pageK(d.sym, '1h', age(3600) + 1000), pageK(d.sym, '4h', age(14400) + 1000)]);
+  const c = CX.actx(B, TZ, 5); c.htf = { '1h': h1, '4h': h4 };
+  const tr = CX.simSetup(c, key, CX.paperIdx(B, TZ, 210, from + 1), 0, 0).map(({ t, dir, entry, risk, sl, tp, exit, R, exitIdx }) => ({ t, dir, entry, risk, sl, tp, exit, R, x: exit ? B[exitIdx].time - TZ : null }));
+  const fin = tr.filter(t => t.exit), op = tr.find(t => !t.exit), done = rec.done.concat(fin);
+  if (B.length) { const last = B[B.length - 1].time - TZ, s = store.get('paperA', {}); s[key] = { start: d.start, upto: Math.max(rec.upto, op ? op.t - 1 : last), done, gap: rec.gap || from > rec.upto }; store.set('paperA', s); }
+  const k = costCfg(d.sym); return done.concat(op || []).map(t => { const costR = ((k.cost || 0) + t.entry * (k.costPct || 0) / 100) / t.risk; return { ...t, costR, R: t.exit ? t.R - costR : null }; });
+}
 async function paperRun(key) {
-  const d = CX.SETUPS[key], [ex, sy] = SYMS[d.sym].src[0], mx = EX[ex].max, need = (Date.now() / 1000 - CX.PAPER_START) / 3600 + 620;
-  let B = [], end;
-  while (B.length < need) { const q = await fetchK(ex, sy, d.tf, mx, end); if (!q.length) break; B = q.filter(x => !B.length || x.time < B[0].time).concat(B); end = (q[0].time - TZ) * 1000 - 1; if (q.length < mx) break; }
-  const now = Date.now() / 1000 + TZ; B = B.filter(x => x.time + 3600 <= now);
+  if (CX.SETUPS[key].htf) return paperRunA(key);
+  const d = CX.SETUPS[key], B = await pageK(d.sym, d.tf, (Date.now() / 1000 - CX.PAPER_START) / 3600 + 620);
   const c = costCfg(d.sym); return CX.simSetup(CX.actx(B, TZ, S.smc.len), key, CX.paperIdx(B, TZ, 210), c.cost, c.costPct);
 }
 function paperHtml(key, tr) {
@@ -1519,7 +1547,7 @@ function paperHtml(key, tr) {
   const need = n ? (1 + done.reduce((a, t) => a + t.costR, 0) / n) / (1 + d.tp) : d.need, wr = n ? w / n : 0, pc = v => (v * 100).toFixed(0) + '%';
   const [cl, head, txt] = n < 50 ? ['warn', `${n}/50 trades`, 'Abhi faisla karna jaldi hai. Kam se kam 50 trades hone do.'] : wr > need && net > 0 ? ['good', `${n} trades · abhi tak plus`, 'Win rate zaroori had se upar hai. 100 trades tak dekhte raho.'] : ['bad', `${n} trades · fail ho raha hai`, 'Win rate zaroori had se neeche hai. Isme real paisa mat lagao.'];
   let eq = 0; const curve = [0, ...done.map(t => eq += t.R)];
-  return `<div class="irow" data-paper="${key}"><div class="t"><span>${d.n}</span><span class="note">SL ${d.sl}×ATR · TP ${d.tp}R</span></div><div class="note">${d.rule}</div>
+  return `<div class="irow" data-paper="${key}"><div class="t"><span>${d.n}</span><span class="note">SL ${d.sl}×ATR · TP ${d.tp}R</span></div><div class="note">${d.rule}</div>${d.warn ? `<div class="note dn">${d.warn}</div>` : ''}
    <div class="verdict ${cl}"><b>${head}</b><span>${txt}</span></div>
    <div class="stats num"><div class="stat"><span>Win rate</span><b>${n ? pc(wr) : '—'}</b></div><div class="stat"><span>Zaroori win rate</span><b>${(need * 100).toFixed(1)}%</b></div>
    <div class="stat"><span>Net (cost ke baad)</span><b class="${net >= 0 ? 'up' : 'dn'}">${n ? (net >= 0 ? '+' : '') + net.toFixed(2) + 'R' : '—'}</b></div><div class="stat"><span>Backtest win rate</span><b>~${pc(d.bt)}</b></div></div>
@@ -1569,7 +1597,11 @@ function openLab() {
        <div class="sub">Sensitivity compare</div><div class="hist num">${sens.map(([v, s]) => row(['', '', 'Aggressive (2)', 'Balanced (3)', 'Strict (4)'][v], s)).join('')}</div>
        <p class="note">Same data pe sabse achha number chun lena = overfitting. Wahi setting rakho jo dono halves aur forward record mein bhi tike.</p>`;
     };
-    const paper = async () => { const h = await Promise.all(Object.keys(CX.SETUPS).map(k => paperRun(k).then(t => paperHtml(k, t)).catch(() => `<div class="empty">${CX.SETUPS[k].n}: data load nahi hua. Internet check karo.</div>`))); const p = el.querySelector('#paper'); if (p) p.innerHTML = h.join(''); };
+    const paper = async () => {
+      const p = el.querySelector('#paper'); if (!p) return;
+      p.innerHTML = Object.entries(CX.SETUPS).map(([k, d]) => `<div data-slot="${k}"><div class="empty">${d.n} load ho raha hai…</div></div>`).join('');
+      await Promise.all(Object.keys(CX.SETUPS).map(async k => { let h; try { h = paperHtml(k, await paperRun(k)); } catch (e) { h = `<div class="empty">${CX.SETUPS[k].n}: data load nahi hua. Internet check karo.</div>`; } const x = p.querySelector(`[data-slot="${k}"]`); if (x) x.innerHTML = h; }));
+    };
     keys(); fw(); go(); paper(); fwdRefresh().then(fw);
     el.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;

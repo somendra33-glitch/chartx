@@ -168,7 +168,7 @@ input:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-o
 #toasts{position:fixed;left:50%;top:calc(64px + var(--safe-t));transform:translateX(-50%);z-index:60;display:grid;gap:6px;pointer-events:none;width:min(380px,92vw)}
 .toast{background:var(--p2);border:1px solid var(--bd);border-left:3px solid var(--gold);border-radius:10px;padding:10px 12px;font-size:13px;box-shadow:0 10px 30px #000a;animation:tin .25s}
 .toast.long{border-left-color:var(--bull)}.toast.short{border-left-color:var(--bear)}
-.toast b{display:block;margin-bottom:2px}
+.toast{white-space:pre-line}.toast b{display:block;margin-bottom:2px}
 @keyframes tin{from{opacity:0;transform:translateY(-6px)}}
 #bnav{display:none}
 .mob{display:none}

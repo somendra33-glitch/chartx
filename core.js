@@ -232,24 +232,26 @@ const aplus = (n, sym, tf, sl, tp, need, bt, warn) => ({ n, sym, tf, sl, tp, nee
     const s = c.g('aplus', () => new Map(runEngine(c.b, { sens: 5, rr1: 1.5, rr2: 3, len: 5, allClosed: true, noBlock: true }).sigs.map(x => [x.idx, x]))).get(i); if (!s) return 0;
     const x = c.b[i], t = x.time + TFS_SEC[tf]; if (Math.abs(x.close - x.open) >= c.at()[i]) return 0;
     return htfTrend(c, '1h', t) === s.dir && htfTrend(c, '4h', t) === s.dir ? s.dir : 0; },
-  why: (c, i) => c.g('aplus').get(i).reasons.join(', ') });
+  why: (c, i) => { const s = c.g('aplus').get(i); return `1h aur 4h trend ${s.dir > 0 ? 'upar' : 'neeche'}, ` + s.reasons.join(', '); } });
 const needsHtf = a => a.conds.some(q => q.t === 'setup' && SETUPS[(q.p || {}).setup] && SETUPS[(q.p || {}).setup].htf);
 const SETUPS = {
   /* Always in the trend: a new trade as soon as the last one ends. Which bar comes next depends on where the replay began,
      so alerts restart it on a fixed time grid (chain) instead of at the edge of the loaded window. */
-  gold_ride: { n: 'Gold 1h Trend Rider', sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.77, bt: 0.82, start: Date.UTC(2026, 11, 26, 12) / 1000, htf: true, chain: 250,
+  gold_ride: { n: 'Gold 1h Trend Rider', sh: 'Trend 1h', best: true, sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.77, bt: 0.82, start: Date.UTC(2026, 11, 26, 12) / 1000, htf: true, chain: 250,
     rule: '1h aur 4h trend (EMA 50/200) same direction mein ho, to trend ki taraf entry. Ek time pe ek hi trade.',
     sig(c, i) { const d = trendUp(c, i) ? 1 : trendDn(c, i) ? -1 : 0; return d && htfTrend(c, '4h', c.b[i].time + 3600) === d ? d : 0; },
     why: (c, i) => `1h aur 4h dono trend ${trendUp(c, i) ? 'upar' : 'neeche'}` },
-  ap_xau15: aplus('A+ Gold 15m', 'XAU', '15m', 6, 0.5, 0.68, 0.77, ''),
-  ap_xau5: aplus('A+ Gold 5m', 'XAU', '5m', 4, 0.3, 0.82, 0.84, 'Backtest mein munafa lagbhag zero tha.'),
+  ap_xau15: { ...aplus('A+ Gold 15m', 'XAU', '15m', 6, 0.5, 0.68, 0.77, ''), sh: 'A+ 15m', best: true },
+  ap_xau5: { ...aplus('A+ Gold 5m', 'XAU', '5m', 4, 0.3, 0.82, 0.84, 'Backtest mein munafa lagbhag zero tha.'), sh: 'A+ 5m', best: true },
   ap_btc15: aplus('A+ BTC 15m', 'BTC', '15m', 6, 0.5, 0.70, 0.65, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
   ap_xau1: aplus('A+ Gold 1m', 'XAU', '1m', 4, 0.2, 0.92, 0.77, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
   ap_btc1: aplus('A+ BTC 1m', 'BTC', '1m', 4, 0.2, 1.2, 0.83, 'Backtest mein loss tha. Sirf seekhne ke liye.'),
-  gold_dip: { n: 'Gold 1h trend dip', sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.775, bt: 0.82, rule: 'Trend (EMA 50/200) ke saath, RSI 14 ka dip: 40 se neeche BUY, 60 se upar SELL',
-    sig(c, i) { const r = c.g('rsi14', () => rsi(c.C(), 14))[i]; return r < 40 && trendUp(c, i) ? 1 : r > 60 && trendDn(c, i) ? -1 : 0; } },
-  btc_ema5: { n: 'BTC 1h EMA 5 continuation', sym: 'BTC', tf: '1h', sl: 4, tp: 0.5, need: 0.685, bt: 0.70, rule: 'Trend (EMA 50/200) ke saath, EMA 5 touch ke baad continuation candle',
-    sig(c, i) { const r = COND.ema_pullback.f(c, i, { len: 5, dir: 'both' }); return !r ? 0 : r.dir > 0 ? (trendUp(c, i) ? 1 : 0) : (trendDn(c, i) ? -1 : 0); } },
+  gold_dip: { n: 'Gold 1h trend dip', sh: 'Dip 1h', best: true, start: PAPER_START, chain: 250, sym: 'XAU', tf: '1h', sl: 4, tp: 0.3, need: 0.775, bt: 0.82, rule: 'Trend (EMA 50/200) ke saath, RSI 14 ka dip: 40 se neeche BUY, 60 se upar SELL',
+    sig(c, i) { const r = c.g('rsi14', () => rsi(c.C(), 14))[i]; return r < 40 && trendUp(c, i) ? 1 : r > 60 && trendDn(c, i) ? -1 : 0; },
+    why: (c, i) => { const r = c.g('rsi14').at(i).toFixed(0); return trendUp(c, i) ? `1h trend upar, RSI ${r} tak dip aaya` : `1h trend neeche, RSI ${r} tak uchhla`; } },
+  btc_ema5: { n: 'BTC 1h EMA 5 continuation', sh: 'EMA 5 1h', best: true, start: PAPER_START, chain: 250, sym: 'BTC', tf: '1h', sl: 4, tp: 0.5, need: 0.685, bt: 0.70, rule: 'Trend (EMA 50/200) ke saath, EMA 5 touch ke baad continuation candle',
+    sig(c, i) { const r = COND.ema_pullback.f(c, i, { len: 5, dir: 'both' }); return !r ? 0 : r.dir > 0 ? (trendUp(c, i) ? 1 : 0) : (trendDn(c, i) ? -1 : 0); },
+    why: (c, i) => `1h trend ${trendUp(c, i) ? 'upar' : 'neeche'}, EMA 5 chhoo kar candle trend ki taraf band hui` },
 };
 /* Replays a setup over closed bars from bar i0: one trade at a time, stop checked before target. Risk = sl x ATR, target = tp x risk. */
 function simSetup(c, key, i0, cost, costPct) {
@@ -264,7 +266,7 @@ function simSetup(c, key, i0, cost, costPct) {
     }
     const dir = at[i] ? d.sig(c, i) : 0; if (!dir) continue;
     const e = b[i].close, risk = d.sl * at[i];
-    o = { idx: i, t: b[i].time - (c.tz || 0), dir, entry: e, risk, sl: e - dir * risk, tp: e + dir * risk * d.tp, exit: null, R: null }; out.push(o);
+    o = { idx: i, t: b[i].time - (c.tz || 0), dir, entry: e, risk, sl: e - dir * risk, tp: e + dir * risk * d.tp, exit: null, R: null, why: d.why ? d.why(c, i) : '' }; out.push(o);
   }
   return out;
 }
@@ -320,18 +322,18 @@ const COND = {
     return { dir: s.dir, msg: `${s.dir > 0 ? 'Bullish' : 'Bearish'} confluence ${s.score} · ${s.reasons.slice(0, 3).join(', ')}` }; } },
   setup: { n: 'Paper-test setup', admin: true, p: { setup: 'gold_dip' }, f(c, i, p) {
     if (!SETUPS[p.setup]) return false;
-    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400, chainStart(SETUPS[p.setup], c.b[i].time - (c.tz || 0))))).find(x => x.idx === i || (SETUPS[p.setup].htf && x.exitIdx === i)); if (!s) return false;
-    const D = SETUPS[p.setup], side = s.dir > 0 ? 'BUY' : 'SELL';
-    if (s.idx !== i) return { dir: 0, msg: `PAPER ${side} khatam: ${s.exit === 'TP' ? 'TP laga ✅' : 'SL laga ❌'} · entry ${f2(s.entry)}` };
-    return { dir: s.dir, msg: `${D.htf ? 'PAPER ' : ''}${side} · entry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp)}${D.why ? ' · Kyun: ' + D.why(c, i) : ''}` }; } },
+    const s = c.g('setup' + p.setup, () => simSetup(c, p.setup, paperIdx(c.b, c.tz, 400, chainStart(SETUPS[p.setup], c.b[i].time - (c.tz || 0))))).find(x => x.idx === i || x.exitIdx === i); if (!s) return false;
+    const D = SETUPS[p.setup], side = s.dir > 0 ? 'BUY' : 'SELL', win = s.exit === 'TP';
+    if (s.idx !== i) return { dir: 0, title: `${win ? '✅ TP hit' : '❌ SL hit'} · ${D.n} ${side}`, msg: `${s.R >= 0 ? '+' : ''}${s.R.toFixed(2)}R · entry ${f2(s.entry)} → ${win ? 'TP ' + f2(s.tp) : 'SL ' + f2(s.sl)}\nLiya kyun tha: ${s.why}` };
+    return { dir: s.dir, title: `${s.dir > 0 ? '▲' : '▼'} ${side} · ${D.n}`, msg: `Kyun: ${s.why}\nEntry ${f2(s.entry)} · SL ${f2(s.sl)} · TP ${f2(s.tp)}\nPaper signal` }; } },
   trend: { n: 'Filter: trend', filter: true, p: { dir: 'up' }, f(c, i, p) { const C = c.C(), a = c.E(50), b = c.E(200); if (b[i] == null) return false; const d = C[i] > b[i] && a[i] > b[i] ? 1 : C[i] < b[i] && a[i] < b[i] ? -1 : 0; return d && okDir(p, d) ? { dir: d, msg: `Trend ${d > 0 ? 'up' : 'down'} (EMA 50/200)` } : false; } },
   pd: { n: 'Filter: premium / discount', filter: true, p: { zone: 'discount' }, f(c, i, p) { const r = c.smc().range; if (!r) return false; const pct = (c.b[i].close - r.lo) / ((r.hi - r.lo) || 1); const ok = p.zone === 'discount' ? pct < 0.5 : pct > 0.5; return ok ? { dir: 0, msg: `In ${p.zone} (${(pct * 100).toFixed(0)}% of range)` } : false; } },
   session: { n: 'Filter: session', filter: true, p: { s: 'london_ny' }, f(c, i, p) { const h = ((((c.b[i].time - c.tz) % 86400) + 86400) % 86400) / 3600; const L = h >= 7 && h < 16, N = h >= 13 && h < 22, A = h < 8; const ok = p.s === 'london_ny' ? (L || N) : p.s === 'london' ? L : p.s === 'ny' ? N : A; return ok ? { dir: 0, msg: '' } : false; } },
 };
 function evalAlert(c, i, conds) {
-  const parts = []; let dir = 0, sig = null;
-  for (const q of conds) { const d = COND[q.t]; if (!d) return false; const r = d.f(c, i, { ...d.p, ...q.p }); if (!r) return false; if (r.msg) parts.push(r.msg); if (r.dir) dir = dir || r.dir; if (r.sig) sig = r.sig; }
-  return { dir, msg: parts.join(' · '), sig };
+  const parts = []; let dir = 0, sig = null, title = '';
+  for (const q of conds) { const d = COND[q.t]; if (!d) return false; const r = d.f(c, i, { ...d.p, ...q.p }); if (!r) return false; if (r.msg) parts.push(r.msg); if (r.dir) dir = dir || r.dir; if (r.sig) sig = r.sig; if (r.title) title = r.title; }
+  return { dir, msg: parts.join(' · '), sig, title };
 }
 
 function vprofile(b, i0, i1, rows) {

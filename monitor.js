@@ -51,7 +51,7 @@
     if (!s) return;
     const bar = m.bars[i], k = sym + '|' + tf + '|' + bar.time, dpp = NAME[sym][1];
     CXN.log(JSON.stringify({ t: Date.now(), bt: bar.time, name: 'fwd', sym, tf, fwd: { k, sym, tf, t: bar.time, dir: s.dir, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, risk: s.risk, grade: s.grade, rr1: sg.rr1, rr2: sg.rr2 } }));
-    NOTE('signal', (s.dir > 0 ? '▲ BUY ' : '▼ SELL ') + NAME[sym][0] + ' ' + tf + ' · ' + s.grade, 'Entry ' + fmt(s.entry, dpp) + ' · SL ' + fmt(s.sl, dpp) + ' · TP1 ' + fmt(s.tp1, dpp) + ' · TP2 ' + fmt(s.tp2, dpp));
+    if (!cfg.best) NOTE('signal', (s.dir > 0 ? '▲ BUY ' : '▼ SELL ') + NAME[sym][0] + ' ' + tf + ' · ' + s.grade, 'Entry ' + fmt(s.entry, dpp) + ' · SL ' + fmt(s.sl, dpp) + ' · TP1 ' + fmt(s.tp1, dpp) + ' · TP2 ' + fmt(s.tp2, dpp));
   }
   // each kind has its own Android channel, so its own sound
   const NOTE = (kind, t, b) => { if (CXN.notifyK) CXN.notifyK(kind, t, b); else CXN.notify(t, b); };
@@ -69,7 +69,7 @@
       let res = false; try { res = CX.evalAlert(c, i, a.conds); } catch (e) { res = false; }
       if (!res) continue;
       const arrow = res.dir > 0 ? '▲ ' : res.dir < 0 ? '▼ ' : '';
-      const title = `${arrow}${a.name} · ${NAME[sym][0]} ${tf}`, body = (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, NAME[sym][1]);
+      const title = res.title || `${arrow}${a.name} · ${NAME[sym][0]} ${tf}`, body = res.title ? res.msg : (res.msg ? res.msg + " · " : "") + "price " + fmt(bar.close, NAME[sym][1]);
       NOTE(a.conds.some(c => c.t === 'signal' || c.t === 'setup') ? 'signal' : 'alert', title, body);
       CXN.log(JSON.stringify({ t: Date.now(), bt: bar.time, name: a.name, sym, tf, msg: res.msg, dir: res.dir, px: bar.close }));
       if (!a.every) { a.on = false; CXN.disable(a.id); }
